@@ -1,3 +1,28 @@
+<!--
+ * ============================================================
+ * 页面：数据备份与恢复（本地文件 / 云端备份 / 文本导出导入 三种方式）
+ * 路由：/subpkg-secondary/backup/backup
+ *       入口：个人中心/设置页 navigateTo 进入
+ * 职责：
+ *   1) 本地备份 Tab —— 把全量数据打包成 JSON 文件存到设备目录，并可从
+ *      本地文件选择恢复（覆盖/合并两种模式）；小程序端支持分享文件到微信聊天。
+ *   2) 云端备份 Tab —— 上传/列出/下载/删除云端备份；自动「双模式路由」：
+ *      先 ping 本地 Spring Boot 服务器，可达走 REST 接口，不可达（仅微信端）
+ *      降级走微信云开发，调用方无感知。
+ *   3) 文本备份 Tab —— 复用 ExportTab/ImportTab 组件做 JSON 文本复制/粘贴导入。
+ * 数据流：
+ *   本地备份：utils/backup.js 的 backupData() 打包 storage 全量数据 → 写文件；
+ *   恢复：readBackupFile() 读 JSON → performRestore 按覆盖/合并写回 storage 键
+ *        （fitness_templates / fitness_actions / fitness_daydata_* / annivs 等），
+ *        然后重建日期索引 buildIndex() 并清空缓存、广播 backup-restored 事件。
+ *   云端备份（真实接口，见 utils/serverBackup.js）：
+ *        POST   /api/backup/upload         上传备份文件（multipart）
+ *        GET    /api/backup/list          当前用户备份列表（分页）
+ *        GET    /api/backup/download/{id}  下载指定备份
+ *        DELETE /api/backup/{id}           删除指定备份
+ *        微信云开发模式下以上路径由 utils/cloudBackup.js 以云存储+云库替代。
+ * ============================================================
+ -->
 <template>
   <view class="container"
     :class="{ dark: daySettingsStore.isDarkMode, light: !daySettingsStore.isDarkMode, 'liquid-glass': daySettingsStore.liquidGlassEnabled }"
@@ -11,8 +36,9 @@
       <view class="tab-highlight" :style="tabHighlightStyle"></view>
     </view>
 
-    <!-- ========== 本地备份 ========== -->
+    <!-- ========== 本地备份：备份到设备文件 / 从设备文件恢复 ========== -->
     <view v-if="activeTab === 'local'" class="tab-content">
+      <!-- 状态卡：显示备份目录与上次备份时间 -->
       <view class="status-card card">
         <view class="path-header">
           <view class="title-group">
@@ -33,6 +59,7 @@
         </view>
       </view>
 
+      <!-- 主操作区：大圆形按钮触发本地文件备份，下方实时显示进度 -->
       <view class="main-action-zone">
         <view :class="['backup-orb', isBackingUp ? 'rotating' : '']" @click="handleStartBackup">
           <view class="orb-content">
@@ -70,8 +97,9 @@
       </view>
     </view>
 
-    <!-- ========== 云端备份 ========== -->
+    <!-- ========== 云端备份：本地服务器(REST) 与 微信云开发 双模式自动路由 ========== -->
     <view v-if="activeTab === 'cloud'" class="tab-content">
+      <!-- 状态卡：显示当前模式（local/cloud/unknown）、服务器地址与登录账号 -->
       <view class="status-card card">
         <view class="path-header">
           <view class="title-group">
@@ -103,6 +131,7 @@
       <!-- 操作区 -->
       <view v-else class="cloud-action-zone">
         <view class="main-action-zone">
+          <!-- 上传按钮：collectFullData 全量打包本地 storage → 上传云端 -->
           <view :class="['backup-orb', isUploading ? 'rotating' : '']" @click="handleCloudBackup">
             <view class="orb-content">
               <text class="orb-icon">{{ isUploading ? '⏳' : '☁️' }}</text>
@@ -119,7 +148,7 @@
           <text class="hint-text">最多保留 {{ maxBackups }} 份云端备份，超出自动删除最旧的</text>
         </view>
 
-        <!-- 备份历史列表 -->
+        <!-- 备份历史列表：每条支持「恢复」(下载后覆盖/合并导入) 与「删除」 -->
         <view class="backup-history">
           <view class="history-title">备份历史</view>
           <view v-if="cloudBackupList.length === 0 && !isLoadingList" class="empty-history">
@@ -140,7 +169,7 @@
       </view>
     </view>
 
-    <!-- ========== 文本备份（原导出导入） ========== -->
+    <!-- ========== 文本备份：JSON 文本导出/导入（复用 ExportTab / ImportTab 组件） ========== -->
     <view v-if="activeTab === 'text'" class="tab-content">
       <view class="export-import-tabs">
         <view :class="['sub-tab', { active: exportImportTab === 'export' }]" @click="exportImportTab = 'export'">
@@ -182,6 +211,8 @@
   } from '@/stores/userProfile.js'
   import ExportTab from '@/components/ExportTab.vue'
   import ImportTab from '@/components/ImportTab.vue'
+  // 云端备份统一入口：uploadToServer/listServerBackups/downloadFromServer/deleteServerBackup
+  // 内部自动 ping 本地 Spring Boot，可达走 REST，不可达(微信端)降级走云开发
   import {
     uploadToServer,
     listServerBackups,
@@ -271,10 +302,10 @@
       return {
         daySettingsStore: useDaySettingsStore(),
         dayDataCacheStore: useDayDataCacheStore(),
-        backupMode: 'unknown',
+        backupMode: 'unknown',   // 当前备份模式：local(本地服务器)/cloud(云开发)/unknown(未检测)
         modeDetected: false,
-        backupPath: '',
-        lastBackupTime: '',
+        backupPath: '',          // 本地备份目录的友好显示路径
+        lastBackupTime: '',      // 上次本地备份时间（存本地键 last_backup_time）
         lastBackupFilePath: '', // 最近一次本地备份的文件路径（用于小程序分享到微信）
         isBackingUp: false,
         isRestoring: false,
@@ -283,9 +314,9 @@
           type: '',
           message: ''
         },
-        activeTab: 'local',
+        activeTab: 'local',      // 三个 Tab：local 本地 / cloud 云端 / text 文本
         exportImportTab: 'export',
-        // 侧滑手势
+        // 侧滑手势：左右滑动切换顶部 Tab
         swipeStartX: 0,
         swipeStartY: 0,
         swipeStartTime: 0,
@@ -304,6 +335,7 @@
       }
     },
 
+    // 页面加载：读上次备份时间/路径等本地键，并异步探测备份模式（不阻塞渲染）
     onLoad() {
       this.daySettingsStore.load()
       try {
@@ -320,6 +352,7 @@
       }
     },
 
+    // 每次显示：若停留在云端 Tab 则刷新列表（从登录页返回后能看到最新备份）
     onShow() {
       // 登录返回后刷新云端列表
       if (this.activeTab === 'cloud') {
@@ -415,6 +448,7 @@
       },
 
       // ============ 备份模式检测 ============
+      // 探测备份模式：ping 本地服务器后读取路由分发结果（local/cloud/unknown）
       async detectBackupMode() {
         try {
           await isLocalServerAvailable(false)
@@ -425,6 +459,7 @@
         this.modeDetected = true
       },
 
+      // 手动「测试连接」：强制重测一次本地服务器连通性并刷新模式显示
       async testServerPing() {
         uni.showLoading({
           title: '检测中...'
@@ -455,6 +490,8 @@
       },
 
       // ============ 云端备份 ============
+      // 云端立即备份：collectFullData 全量打包本地 storage → uploadToServer 自动路由上传
+      // 本地模式 POST /api/backup/upload；微信端不可达时降级为云存储上传
       async handleCloudBackup() {
         if (this.isUploading) return
         if (!this.isLoggedIn) {
@@ -498,6 +535,7 @@
         }
       },
 
+      // 拉取云端备份列表：GET /api/backup/list（云开发模式下读云数据库记录）
       async refreshCloudList() {
         if (!this.isLoggedIn) {
           this.cloudBackupList = []
@@ -528,6 +566,8 @@
         }
       },
 
+      // 恢复某份云端备份：先 GET /api/backup/download/{id} 下载 JSON，
+      // 再让用户选「覆盖/合并」，最后 applyBackupToLocal 写回本地 storage
       async downloadCloudBackup(item) {
         uni.showLoading({
           title: '下载中...'
@@ -579,6 +619,7 @@
         }
       },
 
+      // 删除某份云端备份：DELETE /api/backup/{id}
       async deleteCloudBackup(item) {
         uni.showModal({
           title: '删除备份',
@@ -638,6 +679,8 @@
         return `${date.getFullYear()}-${month}-${strDate} ${hour}:${minute}`;
       },
 
+      // 本地文件备份：utils/backup.js 的 backupData() 全量打包 storage → 写入设备目录
+      // 成功后把时间与文件路径持久化到本地键，供本页显示与微信分享
       handleStartBackup() {
         if (this.isBackingUp) return
 
@@ -721,6 +764,10 @@
         })
       },
 
+      // 选择本地备份文件并导入：按平台分支选文件
+      //   H5       → <input type=file>
+      //   APP-PLUS → Android 选文件 / iOS 读下载目录列出 .json
+      //   MP-WEIXIN→ uni.chooseMessageFile 从微信聊天选文件
       chooseAndRestore(overwrite) {
         // #ifdef H5
         const input = document.createElement('input')
@@ -785,6 +832,7 @@
         // #endif
       },
 
+      // 核心恢复流程：读取 JSON → 校验结构 → （覆盖/合并）写回本地 storage → 重建索引
       async performRestore(path, overwrite) {
         this.isRestoring = true
         this.setStatus('', '')
@@ -805,6 +853,7 @@
             cardio: 'abs',
             other: 'abs'
           }
+          // 旧版备份兼容：老数据用字符串数组或单 category 字段，这里按关键词重判部位并补齐 id/结构
           const migrateActionsIfNeeded = (raw) => {
             if (!Array.isArray(raw) || raw.length === 0) return raw || []
             const kw = {
@@ -879,6 +928,7 @@
           const DAYDATA_PREFIX = 'fitness_daydata_'
           const INDEX_KEY = 'fitness_index'
 
+          // 覆盖模式前先清空所有业务 storage 键（模板/动作/训练日/纪念日/设置/分类/档案）
           const clearAllData = () => {
             const info = uni.getStorageInfoSync()
             info.keys.forEach(key => {
@@ -902,6 +952,7 @@
           }
 
           if (overwrite) {
+            // 覆盖导入：清空后按备份内容全量写回
             clearAllData()
             uni.setStorageSync(TEMPLATE_KEY, tplArr)
             uni.setStorageSync(ACTION_KEY, migratedActArr)
@@ -924,6 +975,7 @@
               uni.setStorageSync('fitness_user_profile', data.fitness_user_profile)
             }
           } else {
+            // 合并导入：数组按 JSON 去重拼接，训练日按日期合并字段，保留本地已有数据
             const currentTpl = uni.getStorageSync(TEMPLATE_KEY) || []
             const currentAct = uni.getStorageSync(ACTION_KEY) || []
             const mergedTpl = mergeArraysUnique(currentTpl, tplArr)
@@ -957,6 +1009,7 @@
             }
           }
 
+          // 恢复完成：重建训练日索引并清空缓存，再重载各 store、广播恢复成功事件
           const cacheStore = useDayDataCacheStore()
           cacheStore.buildIndex()
           cacheStore.clearCache()

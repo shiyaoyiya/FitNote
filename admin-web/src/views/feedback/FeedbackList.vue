@@ -1,9 +1,24 @@
+<!--
+ * ============================================================
+ * 页面：反馈列表（用户反馈管理）
+ * 路由：/feedback/list（后端菜单表下发，侧边栏"反馈管理 → 反馈列表"）
+ * 职责：分页查看小程序端用户提交的反馈（产品建议/Bug/数据问题等）；
+ *       按状态机（0待处理/1处理中/2已解决/3已拒绝）筛选；
+ *       抽屉内查看反馈详情（含截图）并提交处理结果（处理状态 + 回复文案），
+ *       回复文案用户在小程序端可见。
+ * 数据流：
+ *   GET /admin/feedback/page            分页查询（keyword/status/category）
+ *   GET /admin/feedback/{id}            查看反馈详情（含 screenshotUrls 截图串）
+ *   PUT /admin/feedback/{id}/handle    提交处理：{toStatus, reply}
+ *   按钮显隐受 v-hasPerm="'feedback:handle'" 控制；已完结(2/3)反馈禁止再改。
+ * ============================================================
+ -->
 <template>
   <div class="page-wrap">
     <el-page-header @back="$router.back()" :title="$route.meta.title || '反馈列表'" class="glass-page-header" />
     <el-divider class="glass-divider" />
 
-    <!-- 搜索栏 -->
+    <!-- 搜索栏：标题关键词 + 状态 + 分类三个筛选 -->
     <el-card shadow="never" class="search-bar glass-card">
       <el-form :inline="true" :model="query" @submit.prevent>
         <el-form-item label="关键词">
@@ -32,7 +47,7 @@
       </el-form>
     </el-card>
 
-    <!-- 表格 -->
+    <!-- 反馈表格：用户列带头像；状态机 0待处理/1处理中/2已解决/3已拒绝 用不同色 tag -->
     <el-card shadow="never" class="table-card glass-card glass-loading">
       <el-table v-loading="loading" :data="tableData" border stripe style="width:100%" class="glass-table" scrollbar-always-on>
         <el-table-column prop="id" label="ID" width="70" />
@@ -81,7 +96,8 @@
       </div>
     </el-card>
 
-    <!-- 详情抽屉 + 右侧处理面板 -->
+    <!-- 详情抽屉：上半部分展示反馈原文+截图预览，下半部分是处理面板；
+         canHandle 为 false 时（已解决/已拒绝）隐藏处理表单 -->
     <el-drawer v-model="drawerVisible" title="反馈详情" size="55%" class="glass-dialog">
       <div v-loading="detailLoading" class="detail-box">
         <template v-if="detail">
@@ -164,32 +180,43 @@
 import { reactive, ref, computed, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Search, Refresh } from '@element-plus/icons-vue'
+// 反馈分页/详情/处理接口（@/api/feedback.js）
 import { getFeedbackPage, getFeedbackDetail, handleFeedback } from '@/api/feedback'
 
+// 查询条件：keyword 标题模糊；status 状态机；category 分类；userId 预留给用户画像页跳转带参
 const query = reactive({ page: 1, size: 10, keyword: '', status: null, category: null, userId: null })
 const loading = ref(false)
 const total = ref(0)
 const tableData = ref([])
 
+// ---------- 详情抽屉 ----------
 const drawerVisible = ref(false)
 const detailLoading = ref(false)
-const detail = ref(null)
+const detail = ref(null)   // 当前打开的反馈详情对象
 
+// ---------- 处理表单 ----------
 const handleFormRef = ref(null)
+// toStatus：1处理中/2已解决/3已拒绝；默认 2 已解决，回复需 >=5 字
 const handleForm = reactive({ toStatus: 2, reply: '' })
 const handleRules = {
   toStatus: [{ required: true, message: '请选择处理状态', trigger: 'change' }],
   reply: [{ required: true, min: 5, message: '回复不少于5字', trigger: 'blur' }]
 }
 
+/**
+ * 是否允许处理：仅"待处理(0)"和"处理中(1)"的反馈可继续变更状态；
+ * 已解决/已拒绝的反馈只读，防止运营反复修改处理结果。
+ */
 const canHandle = computed(() => {
   if (!detail.value) return false
   return detail.value.status === 0 || detail.value.status === 1
 })
 
 const formatTime = (t) => t ? new Date(t).toLocaleString('zh-CN', { hour12: false }) : ''
+// screenshotUrls 后端用逗号/空格拼接的多图 URL，这里切开后逐张渲染 el-image 预览
 const splitUrls = (s) => !s ? [] : s.split(/[,\s]+/).filter(x => x.length)
 
+/** 拉取反馈分页：GET /admin/feedback/page */
 async function fetchList() {
   loading.value = true
   try {
@@ -207,6 +234,7 @@ function handleReset() {
   fetchList()
 }
 
+/** 打开详情抽屉：先开抽屉 + loading，再拉详情；同时重置处理表单 */
 async function openDetail(id) {
   drawerVisible.value = true
   detailLoading.value = true
@@ -220,6 +248,7 @@ async function openDetail(id) {
   }
 }
 
+/** 提交处理：PUT /admin/feedback/{id}/handle，成功后关抽屉并重拉列表 */
 async function submitHandle() {
   try {
     await handleFormRef.value.validate()

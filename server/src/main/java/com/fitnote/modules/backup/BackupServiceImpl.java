@@ -15,11 +15,13 @@ import com.fitnote.modules.backup.dto.BackupQueryDTO;
 import com.fitnote.modules.backup.vo.BackupActionVO;
 import com.fitnote.modules.backup.vo.BackupAnniversaryVO;
 import com.fitnote.modules.backup.vo.BackupDayActionEntryVO;
+import com.fitnote.modules.backup.vo.BackupDayActionStageVO;
 import com.fitnote.modules.backup.vo.BackupDayVO;
 import com.fitnote.modules.backup.vo.BackupListVO;
 import com.fitnote.modules.backup.vo.BackupPreviewVO;
 import com.fitnote.modules.backup.vo.BackupTemplateVO;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
@@ -42,6 +44,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class BackupServiceImpl implements BackupService {
@@ -69,6 +72,25 @@ public class BackupServiceImpl implements BackupService {
         List<BackupRecord> records = result.getRecords();
         if (records.isEmpty()) {
             return new PageVO<>(result.getTotal(), Collections.emptyList());
+        }
+
+        // 惰性自愈：file_path 指向的文件已不存在（被清理 / 目录重建 / 历史路径漂移）的存活记录，
+        // 自动逻辑删除，避免列表展示"文件缺失"的悬空备份；删除后重新查询保证 total 与数据一致。
+        List<Long> missingIds = new ArrayList<>();
+        for (BackupRecord r : records) {
+            File f = StringUtils.hasText(r.getFilePath()) ? new File(r.getFilePath()) : null;
+            if (f == null || !f.exists() || !f.isFile()) {
+                missingIds.add(r.getId());
+            }
+        }
+        if (!missingIds.isEmpty()) {
+            log.info("[Backup] 检测到 {} 条备份文件缺失，自动逻辑删除，id={}", missingIds.size(), missingIds);
+            backupRecordMapper.deleteBatchIds(missingIds);
+            result = backupRecordMapper.selectPage(new Page<>(page, size), wrapper);
+            records = result.getRecords();
+            if (records.isEmpty()) {
+                return new PageVO<>(result.getTotal(), Collections.emptyList());
+            }
         }
 
         Set<Long> userIds = records.stream()
@@ -178,8 +200,19 @@ public class BackupServiceImpl implements BackupService {
 
         // 基本信息
         vo.setVersion(root.has("version") ? root.get("version").asText() : null);
-        vo.setBackupTime(root.has("backupTime") && root.get("backupTime").isNumber()
-                ? root.get("backupTime").asLong() : null);
+        if (root.has("backupTime")) {
+            JsonNode bt = root.get("backupTime");
+            if (bt.isNumber()) {
+                vo.setBackupTime(bt.asLong());
+            } else if (bt.isTextual() && StringUtils.hasText(bt.asText())) {
+                // 兼容 ISO 字符串时间（如 2026-10-25T05:54:21.953Z）
+                try {
+                    vo.setBackupTime(java.time.Instant.parse(bt.asText().trim()).toEpochMilli());
+                } catch (Exception ignored) {
+                    // 非标准格式保持 null，前端显示 "-"
+                }
+            }
+        }
         vo.setBackupType(root.has("backupType") ? root.get("backupType").asText() : null);
 
         JsonNode data = root.has("data") ? root.get("data") : null;
@@ -428,35 +461,69 @@ public class BackupServiceImpl implements BackupService {
                 while (entriesIt.hasNext()) {
                     Map.Entry<String, JsonNode> entry = entriesIt.next();
                     String actionName = entry.getKey();
+                    JsonNode arr = entry.getValue();
+                    // 跳过空数组动作：用户从当天训练计划移除后残留 [] 的旧数据不应展示
+                    if (arr == null || !arr.isArray() || arr.size() == 0) continue;
+                    // 跳过全占位动作：所有组都是 isPlaceholder/空数据（有槽位但当天未记录），
+                    // 例如 input 为空且 total=0 且 stages 为空的占位组
+                    boolean hasRealData = false;
+                    for (JsonNode entryItem : arr) {
+                        if (entryItem == null || entryItem.isNull()) continue;
+                        if (isRealEntryData(entryItem)) { hasRealData = true; break; }
+                    }
+                    if (!hasRealData) continue;
                     actionNames.add(actionName);
 
                     List<BackupDayActionEntryVO> entryList = new ArrayList<>();
-                    JsonNode arr = entry.getValue();
-                    if (arr != null && arr.isArray()) {
-                        for (JsonNode entryItem : arr) {
-                            if (entryItem == null || entryItem.isNull()) continue;
-                            dayVol = dayVol.add(sumEntryVolume(entryItem));
+                    for (JsonNode entryItem : arr) {
+                        if (entryItem == null || entryItem.isNull()) continue;
+                        dayVol = dayVol.add(sumEntryVolume(entryItem));
 
-                            BackupDayActionEntryVO entryVO = new BackupDayActionEntryVO();
-                            String input = entryItem.has("input") ? entryItem.get("input").asText() : null;
-                            entryVO.setInput(input);
-                            entryVO.setTotal(toBigDecimal(entryItem.get("total")));
+                        BackupDayActionEntryVO entryVO = new BackupDayActionEntryVO();
+                        String input = entryItem.has("input") ? entryItem.get("input").asText() : null;
+                        entryVO.setInput(input);
+                        entryVO.setTotal(toBigDecimal(entryItem.get("total")));
 
-                            // 解析 input 为 weight 和 reps
-                            if (input != null && !input.isEmpty()) {
-                                String[] parts = input.trim().split("\\s*[×xX*]\\s*");
-                                if (parts.length == 2) {
-                                    try {
-                                        entryVO.setReps(Integer.parseInt(parts[0].trim()));
-                                        entryVO.setWeight(new java.math.BigDecimal(parts[1].trim()));
-                                    } catch (Exception ex) {
-                                        // 解析失败忽略
-                                    }
+                        // 组类型 / 自重模式（旧数据可能缺失）
+                        if (entryItem.has("type") && entryItem.get("type").isTextual()) {
+                            entryVO.setType(entryItem.get("type").asText());
+                        }
+                        if (entryItem.has("bwMode") && entryItem.get("bwMode").isTextual()) {
+                            entryVO.setBwMode(entryItem.get("bwMode").asText());
+                        }
+
+                        // 分段数组（复合组/暂停组/递减组含多段；旧格式无 stages 时为 null）
+                        JsonNode stagesNode = entryItem.get("stages");
+                        if (stagesNode != null && stagesNode.isArray() && stagesNode.size() > 0) {
+                            List<BackupDayActionStageVO> stages = new ArrayList<>();
+                            for (JsonNode st : stagesNode) {
+                                if (st == null || !st.isObject()) continue;
+                                BackupDayActionStageVO svo = new BackupDayActionStageVO();
+                                svo.setReps(st.has("reps") && st.get("reps").isNumber()
+                                        ? st.get("reps").asInt() : null);
+                                svo.setWeight(toBigDecimal(st.get("weight")));
+                                svo.setTotal(toBigDecimal(st.get("total")));
+                                stages.add(svo);
+                            }
+                            if (!stages.isEmpty()) {
+                                entryVO.setStages(stages);
+                            }
+                        }
+
+                        // 解析 input 为 weight 和 reps
+                        if (input != null && !input.isEmpty()) {
+                            String[] parts = input.trim().split("\\s*[×xX*]\\s*");
+                            if (parts.length == 2) {
+                                try {
+                                    entryVO.setReps(Integer.parseInt(parts[0].trim()));
+                                    entryVO.setWeight(new java.math.BigDecimal(parts[1].trim()));
+                                } catch (Exception ex) {
+                                    // 解析失败忽略
                                 }
                             }
-                            entryList.add(entryVO);
                         }
-                    }
+                        entryList.add(entryVO);
+                        }
                     actionEntries.put(actionName, entryList);
                 }
             }
@@ -475,6 +542,9 @@ public class BackupServiceImpl implements BackupService {
                 }
             }
             vo.setTemplateNames(templateNames);
+
+            // 跳过全空天：当天所有动作均为占位/无真实记录时不再展示
+            if (actionNames.isEmpty()) continue;
 
             result.add(vo);
         }
@@ -500,6 +570,30 @@ public class BackupServiceImpl implements BackupService {
             result.add(vo);
         }
         return result;
+    }
+
+    /** 判断单个 entry 是否包含真实训练数据（排除 isPlaceholder / 全空占位组） */
+    private boolean isRealEntryData(JsonNode e) {
+        // 显式占位符
+        if (e.has("isPlaceholder") && e.get("isPlaceholder").asBoolean(false)) return false;
+        // input 有内容（如 12x10kg）
+        if (e.has("input") && e.get("input").isTextual()
+                && org.springframework.util.StringUtils.hasText(e.get("input").asText())) return true;
+        // total 容量 > 0
+        if (e.has("total") && e.get("total").isNumber() && e.get("total").asDouble() > 0) return true;
+        // stages 中存在有效段（reps 或 weight > 0）
+        if (e.has("stages") && e.get("stages").isArray()) {
+            for (JsonNode st : e.get("stages")) {
+                if (st == null || !st.isObject()) continue;
+                double w = st.has("weight") && st.get("weight").isNumber() ? st.get("weight").asDouble() : 0;
+                int reps = st.has("reps") && st.get("reps").isNumber() ? st.get("reps").asInt() : 0;
+                if (w > 0 || reps > 0) return true;
+            }
+        }
+        // 顶层 reps / weight
+        double w2 = e.has("weight") && e.get("weight").isNumber() ? e.get("weight").asDouble() : 0;
+        int r2 = e.has("reps") && e.get("reps").isNumber() ? e.get("reps").asInt() : 0;
+        return w2 > 0 || r2 > 0;
     }
 
     // --- 容量计算辅助方法 ---

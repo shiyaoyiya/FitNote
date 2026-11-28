@@ -1,5 +1,23 @@
+<!--
+ * ============================================================
+ * 页面：模板审核管理（TemplateAudit）
+ * 路由：/template/audit（侧边栏"模板广场"目录下的"审核管理"菜单，
+ *       权限标识 template:audit）
+ * 职责：审核 C 端用户分享上来的训练模板——
+ *       顶部 Tab 按审核状态筛选（全部/待审核/已通过/已驳回）；
+ *       列表里对待审核模板执行"通过"或"驳回"（驳回必填不少于10字原因）；
+ *       "查看详情"弹窗完整预览模板封面、统计、标签、动作清单与原始 JSON 数据。
+ * 审核状态机：0 待审核 --通过--> 1 已通过（进入广场对用户可见）
+ *                       \--驳回--> 2 已驳回（带 rejectReason，用户可在 C 端看到原因）
+ * 数据流：
+ *   GET /admin/template/audit/page      审核分页列表（status 筛选：undefined=全部）
+ *   GET /admin/template/audit/{id}      审核详情（含 templateData 原始数据）
+ *   PUT /admin/template/audit/{id}      审核操作：{status:1} 通过 / {status:2, rejectReason} 驳回
+ * ============================================================
+ -->
 <template>
   <div class="page-wrap">
+    <!-- 顶部状态 Tab：切换即按 status 重新拉列表（all 不传 status 参数=全部） -->
     <el-tabs v-model="activeTab" @tab-change="handleTabChange" class="glass-tabs">
       <el-tab-pane label="全部" name="all" />
       <el-tab-pane label="待审核" name="0" />
@@ -173,21 +191,30 @@
 import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getAuditList, getAuditDetail, auditTemplate } from '@/api/template'
+// 接口汇总（api/template.js 封装）：
+//   GET  /admin/template/audit/page   审核分页（status 筛选：undefined=全部,0待审,1通过,2驳回）
+//   GET  /admin/template/audit/{id}   审核详情（含 templateData，供弹窗预览）
+//   PUT  /admin/template/audit/{id}   审核操作：status=1 通过 / status=2 驳回（rejectReason 必填）
 
+// ===== 列表状态 =====
 const loading = ref(false)
 const tableData = ref([])
 const total = ref(0)
-const activeTab = ref('all')
+const activeTab = ref('all')   // 当前选中的状态 Tab
 
+// 查询参数：status 随 Tab 变化（all 时为 undefined=不传，后端返回全部）
 const query = reactive({
   status: undefined,
   page: 1,
   size: 10
 })
 
+// ===== 模板详情弹窗 =====
 const drawerVisible = ref(false)
 const detailLoading = ref(false)
 const detail = ref(null)
+
+/** templateData（JSON 字符串）美化缩进后在弹窗底部展示；解析失败原样回显 */
 const prettyData = computed(() => {
   if (!detail.value?.templateData) return '-'
   try {
@@ -197,6 +224,8 @@ const prettyData = computed(() => {
   }
 })
 
+/** 从 templateData 解析动作清单：兼容两种历史格式——
+ *  ① actions 字符串数组 + actionSets 映射组数；② actions 对象数组 {name, sets} */
 const parsedActions = computed(() => {
   if (!detail.value?.templateData) return []
   try {
@@ -220,10 +249,12 @@ const parsedActions = computed(() => {
   }
 })
 
+// ===== 驳回弹窗 =====
 const rejectVisible = ref(false)
 const rejectFormRef = ref(null)
 const submitting = ref(false)
 const rejectForm = reactive({ id: null, rejectReason: '' })
+// 驳回原因必填且不少于10字（与后端校验一致，用户端会展示该原因）
 const rejectRules = {
   rejectReason: [
     { required: true, message: '驳回原因必填', trigger: 'blur' },
@@ -231,12 +262,14 @@ const rejectRules = {
   ]
 }
 
+/** 审核状态文案：0待审核 1已通过 2已驳回 */
 function statusText(s) {
   if (s === 0) return '待审核'
   if (s === 1) return '已通过'
   if (s === 2) return '已驳回'
   return '-'
 }
+/** 审核状态 -> el-tag 主题色 */
 function statusTagType(s) {
   if (s === 0) return 'warning'
   if (s === 1) return 'success'
@@ -244,16 +277,19 @@ function statusTagType(s) {
   return 'default'
 }
 
+/** 时间字符串截取到分钟 */
 function formatTime(t) {
   return t?.replace('T', ' ').slice(0, 16) || '-'
 }
 
+/** 切换状态 Tab：all 不传 status，其余转成数字；回到第 1 页重新拉列表 */
 function handleTabChange(name) {
   query.status = name === 'all' ? undefined : Number(name)
   query.page = 1
   fetchList()
 }
 
+/** 拉取审核分页列表：GET /admin/template/audit/page */
 async function fetchList() {
   loading.value = true
   try {
@@ -267,11 +303,13 @@ async function fetchList() {
   }
 }
 
+/** 搜索/翻页容量变化：回到第 1 页 */
 function handleSearch() {
   query.page = 1
   fetchList()
 }
 
+/** 打开详情弹窗：GET /admin/template/audit/{id} 拉完整模板数据 */
 async function openDetail(row) {
   drawerVisible.value = true
   detailLoading.value = true
@@ -285,6 +323,7 @@ async function openDetail(row) {
   }
 }
 
+/** 审核通过：确认后 PUT .../audit/{id} {status:1}，成功刷新列表（该模板随即进入广场） */
 async function handlePass(row) {
   try {
     await ElMessageBox.confirm(`确定通过模板「${row.name || row.id}」的审核吗？`, '审核通过', { type: 'success' })
@@ -292,16 +331,19 @@ async function handlePass(row) {
     ElMessage.success('已通过')
     fetchList()
   } catch (e) {
+    // 取消确认框静默返回
     if (e === 'cancel' || e?.toString?.().includes('cancel')) return
   }
 }
 
+/** 打开驳回弹窗，清空上次原因 */
 function openReject(row) {
   rejectForm.id = row.id
   rejectForm.rejectReason = ''
   rejectVisible.value = true
 }
 
+/** 确认驳回：先过表单校验，再 PUT .../audit/{id} {status:2, rejectReason}，成功刷新列表 */
 async function confirmReject() {
   await rejectFormRef.value.validate()
   submitting.value = true
@@ -317,6 +359,7 @@ async function confirmReject() {
   }
 }
 
+// 页面挂载即加载第一页（默认"全部"状态）
 onMounted(fetchList)
 </script>
 

@@ -1,9 +1,24 @@
+<!--
+ * ============================================================
+ * 页面：管理员列表（后台账号管理）
+ * 路由：/admin/list（后端菜单表 sys_menu 下发，侧边栏"账号管理 → 管理员列表"）
+ * 职责：分页查询后台管理员账号；支持按用户名/昵称、角色(ADMIN/AUDITOR)、状态筛选；
+ *       提供新增/编辑管理员、重置密码、启停用、删除等操作。
+ *       受 v-hasPerm="'admin:edit'" 指令控制按钮显隐；内置超管 admin 账号禁止停/删。
+ * 数据流：GET  /admin/list?page&size&keyword&roleCode&status  拉取分页列表
+ *       POST /admin/save            新增或编辑管理员（编辑时密码留空表示不修改）
+ *       PUT  /admin/{id}/reset-pwd 重置密码（newPassword）
+ *       PUT  /admin/{id}/status?status=0|1  启用/停用
+ *       DELETE /admin/{id}         删除管理员
+ *       接口路径来自 @/api/admin.js，baseURL 由 utils/request 拦截器统一拼接。
+ * ============================================================
+ -->
 <template>
   <div class="page-wrap">
     <el-page-header @back="$router.back()" :title="$route.meta.title || '管理员列表'" class="glass-page-header" />
     <el-divider class="glass-divider" />
 
-    <!-- 搜索栏 -->
+    <!-- 搜索栏：关键词 + 角色 + 状态 三个筛选条件，点搜索回到第 1 页 -->
     <el-card shadow="never" class="search-bar glass-card">
       <el-form :inline="true" :model="query" @submit.prevent>
         <el-form-item label="关键词">
@@ -29,7 +44,7 @@
       </el-form>
     </el-card>
 
-    <!-- 表格 -->
+    <!-- 管理员表格：角色/状态用 el-tag 着色；操作列固定右侧，内置 admin 账号隐藏停/删按钮 -->
     <el-card shadow="never" class="table-card glass-card glass-loading">
       <el-table v-loading="loading" :data="tableData" border stripe style="width:100%" class="glass-table" scrollbar-always-on>
         <el-table-column prop="id" label="ID" width="70" />
@@ -87,7 +102,7 @@
       </div>
     </el-card>
 
-    <!-- 新增/编辑 Dialog -->
+    <!-- 新增/编辑 Dialog：编辑时用户名禁用；密码留空表示不修改；status 用独立 switch 控制 -->
     <el-dialog v-model="saveVisible" :title="saveForm.id ? '编辑管理员' : '新增管理员'" width="520px" @closed="handleSaveClosed" class="glass-dialog">
       <el-form :model="saveForm" :rules="saveRules" ref="saveFormRef" label-width="100px">
         <el-form-item label="用户名" prop="username">
@@ -141,23 +156,28 @@
 import { reactive, ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search, Refresh, Plus } from '@element-plus/icons-vue'
+// 管理员 CRUD 接口：列表/保存/重置密码/启停用/删除（@/api/admin.js）
 import {
   getAdminList, saveAdmin, resetAdminPwd, setAdminStatus, deleteAdmin
 } from '@/api/admin'
 
+// 查询条件：page/size 为分页参数；keyword 模糊匹配用户名/昵称；roleCode 与 status 走下拉
 const query = reactive({ page: 1, size: 10, keyword: '', roleCode: '', status: null })
 const loading = ref(false)
 const total = ref(0)
 const tableData = ref([])
 
+// ---------- 新增/编辑管理员弹窗状态 ----------
 const saveVisible = ref(false)
 const saveFormRef = ref(null)
 const saveForm = reactive({ id: null, username: '', password: '', nickname: '', roleCode: 'AUDITOR' })
+// statusSwitch 独立于 saveForm，是因为新增时默认启用、编辑时需要单独切换且不影响密码字段
 const statusSwitch = ref(true)
 const saveRules = {
   username: [{ required: true, message: '用户名必填', trigger: 'blur' }],
   nickname: [{ required: true, message: '昵称必填', trigger: 'blur' }],
   roleCode: [{ required: true, message: '请选择角色', trigger: 'change' }],
+  // 密码校验：编辑时允许留空（表示不改密码），新增时最少 6 位
   password: [
     { validator: (r, v, cb) => {
       if (saveForm.id) cb()  // 编辑时可空
@@ -167,10 +187,12 @@ const saveRules = {
   ]
 }
 
+// ---------- 重置密码弹窗状态 ----------
 const pwdVisible = ref(false)
 const pwdRow = ref(null)
 const pwdFormRef = ref(null)
 const pwdForm = reactive({ newPassword: '', confirmPwd: '' })
+// 两次密码一致性校验
 const samePwd = (r, v, cb) => {
   if (v !== pwdForm.newPassword) cb(new Error('两次输入不一致'))
   else cb()
@@ -180,8 +202,10 @@ const pwdRules = {
   confirmPwd: [{ required: true, validator: samePwd, trigger: 'blur' }]
 }
 
+// 后端返回时间戳/ISO 串统一格式化为 'yyyy/M/d hh:mm:ss'
 const formatTime = (t) => t ? new Date(t).toLocaleString('zh-CN', { hour12: false }) : ''
 
+/** 拉取管理员分页列表：GET /admin/list，结果写入 tableData 与 total */
 async function fetchList() {
   loading.value = true
   try {
@@ -193,12 +217,15 @@ async function fetchList() {
   }
 }
 
+/** 搜索：回到第 1 页再拉数据；size-change 触发时也是回到第 1 页 */
 function handleSearch() { query.page = 1; fetchList() }
+/** 重置：清空筛选条件后重新拉取 */
 function handleReset() {
   Object.assign(query, { page: 1, size: 10, keyword: '', roleCode: '', status: null })
   fetchList()
 }
 
+/** 打开新增/编辑弹窗：有 row 则回填，无 row 则按新增初始化（默认角色 AUDITOR、状态启用） */
 function openSave(row) {
   if (row) {
     saveForm.id = row.id
@@ -218,12 +245,14 @@ function openSave(row) {
   saveVisible.value = true
 }
 
+/** 弹窗关闭动画结束后清空表单，避免下次打开残留上次的 id/password */
 function handleSaveClosed() {
   saveForm.id = null
   saveForm.username = ''
   saveForm.password = ''
 }
 
+/** 提交新增/编辑：POST /admin/save；编辑时密码为空则不传，由后端保留原密码 */
 async function submitSave() {
   try {
     await saveFormRef.value.validate()
@@ -236,7 +265,7 @@ async function submitSave() {
     password: saveForm.id ? (saveForm.password || undefined) : saveForm.password,
     nickname: saveForm.nickname,
     roleCode: saveForm.roleCode,
-    status: saveForm.id ? (statusSwitch.value ? 1 : 0) : 1
+    status: saveForm.id ? (statusSwitch.value ? 1 : 0) : 1  // 新增默认启用
   }
   await saveAdmin(payload)
   ElMessage.success(saveForm.id ? '已更新' : '新增成功')
@@ -244,6 +273,7 @@ async function submitSave() {
   fetchList()
 }
 
+/** 打开重置密码弹窗：记录当前行 row，清空两次密码输入 */
 function openResetPwd(row) {
   pwdRow.value = row
   pwdForm.newPassword = ''
@@ -251,6 +281,7 @@ function openResetPwd(row) {
   pwdVisible.value = true
 }
 
+/** 提交重置密码：PUT /admin/{id}/reset-pwd，仅传 newPassword */
 async function submitResetPwd() {
   try {
     await pwdFormRef.value.validate()
@@ -262,6 +293,7 @@ async function submitResetPwd() {
   pwdVisible.value = false
 }
 
+/** 启/停用切换：PUT /admin/{id}/status，成功后直接在前端改 row.status 避免重拉整表 */
 async function handleToggleStatus(row) {
   const target = row.status === 1 ? 0 : 1
   await setAdminStatus(row.id, target)
@@ -269,6 +301,7 @@ async function handleToggleStatus(row) {
   ElMessage.success(target === 1 ? '已启用' : '已停用')
 }
 
+/** 删除：DELETE /admin/{id}，二次确认后重拉列表 */
 async function handleDelete(row) {
   await ElMessageBox.confirm(`确认删除管理员「${row.username}」？不可恢复。`, '危险操作', { type: 'error' })
   await deleteAdmin(row.id)
@@ -276,6 +309,7 @@ async function handleDelete(row) {
   fetchList()
 }
 
+// 页面首次进入即拉取第一页数据
 onMounted(fetchList)
 </script>
 

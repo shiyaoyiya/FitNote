@@ -1,6 +1,23 @@
+<!--
+ * ============================================================
+ * 页面：模板广场管理（TemplateSquare）
+ * 路由：/template/square（侧边栏"模板广场"目录下的"广场管理"菜单，
+ *       权限标识 template:square；设为/取消官方另需 template:official）
+ * 职责：管理已经审核通过、对外展示在 C 端模板广场的模板——
+ *       按关键词/排序分页查看；在线预览模板详情；
+ *       设置/取消"官方推荐"（含排序权重，数字越大越靠前）；
+ *       强制下架已上架模板（必填不少于10字原因）；逻辑删除模板。
+ * 数据流：
+ *   GET  /template/square/page                  广场分页列表（复用 C 端公开接口，仅 status=1）
+ *   GET  /template/square/{id}                 模板详情（含 templateData 原始 JSON）
+ *   PUT  /admin/template/square/{id}/official  设为/取消官方 + 排序权重
+ *   PUT  /admin/template/square/{id}/offline  强制下架已上架模板（与审核接口区分）
+ *   DELETE /admin/template/square/{id}         逻辑删除
+ * ============================================================
+ -->
 <template>
   <div class="page-wrap">
-    <!-- 搜索栏 -->
+    <!-- 搜索栏：关键词名称模糊 + 排序方式（最新/热度） -->
     <el-card shadow="never" class="search-bar glass-card">
       <el-form :inline="true" :model="query" @submit.prevent>
         <el-form-item label="关键词">
@@ -224,10 +241,6 @@
             </div>
             <div v-if="!parsedActions.length" class="detail-empty-text">暂无动作数据</div>
           </div>
-
-          <!-- 模板数据预览 -->
-          <div class="detail-section-title">模板数据 (JSON)</div>
-          <pre class="data-pre">{{ prettyData }}</pre>
         </div>
       </div>
     </el-dialog>
@@ -239,11 +252,19 @@ import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search, Refresh } from '@element-plus/icons-vue'
 import { getSquareList, getSquareDetail, setOfficial, deleteSquareTemplate, offlineSquareTemplate } from '@/api/template'
+// 接口汇总（api/template.js 封装）：
+//   GET    /template/square/page                  广场分页（公开口径，仅返回已上架模板）
+//   GET    /template/square/{id}                 模板详情
+//   PUT    /admin/template/square/{id}/official  设为/取消官方、改排序权重
+//   PUT    /admin/template/square/{id}/offline   强制下架（原因不少于10字）
+//   DELETE /admin/template/square/{id}           逻辑删除
 
+// ===== 列表状态 =====
 const loading = ref(false)
 const tableData = ref([])
 const total = ref(0)
 
+// 筛选+分页：keyword 名称模糊，sort 排序（latest 最新 / hot 热度）
 const query = reactive({
   keyword: '',
   sort: 'latest',
@@ -251,21 +272,24 @@ const query = reactive({
   size: 10
 })
 
-// 行内编辑排序权重
+// 行内编辑排序权重：editingId 标记当前哪一行处于编辑态，editWeight 是输入框绑定值
 const editingId = ref(null)
 const editWeight = ref(0)
 
+/** 点击权重数字：切到编辑态并把当前行权重填入输入框 */
 function startEdit(row) {
   editingId.value = row.id
   editWeight.value = row.sortWeight ?? 0
 }
 
+/** 行内权重提交（失焦或回车触发）：权重没变就不请求；变了则调官方接口（复用同一接口改 sortWeight），成功后本地更新行 */
 async function submitInlineEdit(row) {
   const newWeight = Number(editWeight.value)
   const oldWeight = row.sortWeight ?? 0
   editingId.value = null
   if (newWeight === oldWeight) return
   try {
+    // 注意：改权重复用"设为官方"接口，isOfficial 保持原值，只传新 sortWeight
     await setOfficial(row.id, { isOfficial: row.isOfficial ?? 0, sortWeight: newWeight })
     row.sortWeight = newWeight
     ElMessage.success('排序权重已更新')
@@ -274,17 +298,19 @@ async function submitInlineEdit(row) {
   }
 }
 
-// 设为官方 / 取消官方
+// ===== 设为官方弹窗 =====
 const officialVisible = ref(false)
 const submitting = ref(false)
 const officialForm = reactive({ id: null, sortWeight: 0 })
 
+/** 打开"设为官方"弹窗，带入当前行权重作为默认值 */
 function openOfficial(row) {
   officialForm.id = row.id
   officialForm.sortWeight = row.sortWeight ?? 0
   officialVisible.value = true
 }
 
+/** 确认设为官方：PUT .../official {isOfficial:1, sortWeight}，成功后关弹窗刷新列表 */
 async function confirmOfficial() {
   submitting.value = true
   try {
@@ -299,6 +325,7 @@ async function confirmOfficial() {
   }
 }
 
+/** 取消官方推荐：确认后 PUT .../official {isOfficial:0, sortWeight 保持}，刷新列表 */
 async function handleCancelOfficial(row) {
   try {
     await ElMessageBox.confirm(`确定取消「${row.name || row.id}」的官方推荐吗？`, '提示', { type: 'warning' })
@@ -306,14 +333,17 @@ async function handleCancelOfficial(row) {
     ElMessage.success('已取消官方')
     fetchList()
   } catch (e) {
+    // 点取消静默返回
     if (e === 'cancel' || e?.toString?.().includes('cancel')) return
   }
 }
 
-// 下架（独立于审核接口：审核作用于 status=0 待审核模板，下架作用于 status=1 已上架模板）
+// ===== 强制下架弹窗 =====
+// 注意：下架独立于审核接口——审核只处理 status=0 待审核模板；下架作用于 status=1 已上架模板
 const offlineVisible = ref(false)
 const offlineFormRef = ref(null)
 const offlineForm = reactive({ id: null, rejectReason: '' })
+// 表单校验：下架原因必填且不少于10字（与后端约束一致）
 const offlineRules = {
   rejectReason: [
     { required: true, message: '下架原因必填', trigger: 'blur' },
@@ -321,12 +351,14 @@ const offlineRules = {
   ]
 }
 
+/** 打开下架弹窗，清空上次填写的原因 */
 function openOffline(row) {
   offlineForm.id = row.id
   offlineForm.rejectReason = ''
   offlineVisible.value = true
 }
 
+/** 确认下架：先过表单校验，再 PUT .../offline {rejectReason}，成功后刷新列表 */
 async function confirmOffline() {
   await offlineFormRef.value.validate()
   submitting.value = true
@@ -342,6 +374,7 @@ async function confirmOffline() {
   }
 }
 
+/** 逻辑删除模板：DELETE /admin/template/square/{id}（列表用 el-popconfirm 二次确认） */
 async function handleDelete(row) {
   try {
     await deleteSquareTemplate(row.id)
@@ -352,10 +385,12 @@ async function handleDelete(row) {
   }
 }
 
+/** 时间字符串截取到分钟 */
 function formatTime(t) {
   return t?.replace('T', ' ').slice(0, 16) || '-'
 }
 
+/** 拉取广场分页列表：GET /template/square/page，结果写入 tableData/total */
 async function fetchList() {
   loading.value = true
   try {
@@ -369,11 +404,13 @@ async function fetchList() {
   }
 }
 
+/** 搜索：回到第 1 页再查 */
 function handleSearch() {
   query.page = 1
   fetchList()
 }
 
+/** 重置筛选条件到默认值后重新查询 */
 function handleReset() {
   query.keyword = ''
   query.sort = 'latest'
@@ -382,19 +419,14 @@ function handleReset() {
   fetchList()
 }
 
-// 详情抽屉
+// ===== 模板详情弹窗 =====
 const drawerVisible = ref(false)
 const detailLoading = ref(false)
 const detail = ref(null)
-const prettyData = computed(() => {
-  if (!detail.value?.templateData) return '-'
-  try {
-    return JSON.stringify(JSON.parse(detail.value.templateData), null, 2)
-  } catch (e) {
-    return detail.value.templateData
-  }
-})
 
+/** 从 templateData 里解析动作清单：兼容两种历史格式——
+ *  ① actions 是字符串数组（动作名）+ actionSets 映射组数；
+ *  ② actions 是对象数组（{name, sets}）。解析失败返回空数组 */
 const parsedActions = computed(() => {
   if (!detail.value?.templateData) return []
   try {
@@ -418,6 +450,7 @@ const parsedActions = computed(() => {
   }
 })
 
+/** 打开详情弹窗：GET /template/square/{id} 拉完整详情（含原始 templateData） */
 async function openDetail(row) {
   drawerVisible.value = true
   detailLoading.value = true
@@ -431,6 +464,7 @@ async function openDetail(row) {
   }
 }
 
+// 页面挂载即加载第一页广场列表
 onMounted(fetchList)
 </script>
 
@@ -628,19 +662,5 @@ onMounted(fetchList)
   color: var(--glass-text-muted, #6b7a94);
   text-align: center;
   padding: 16px 0;
-}
-
-.data-pre {
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid var(--glass-border-soft, rgba(255,255,255,0.08));
-  color: var(--glass-text-secondary, #a8b5cc);
-  border-radius: 6px;
-  padding: 12px;
-  max-height: 240px;
-  overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-all;
-  font-size: 12px;
-  line-height: 1.5;
 }
 </style>

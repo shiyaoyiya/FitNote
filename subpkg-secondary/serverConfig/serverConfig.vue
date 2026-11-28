@@ -1,10 +1,26 @@
+<!--
+ * ============================================================
+ * 页面：服务器设置（本地后端地址配置 + 连通性测试）
+ * 路由：/subpkg-secondary/serverConfig/serverConfig
+ *       入口："我的"页 → 设置 → 服务器设置 navigateTo 进入
+ * 职责：让用户在小程序内手动配置后端 Spring Boot 地址（IP+端口），
+ *       切换 WiFi/手机热点时无需改代码重编译；支持自动检测可达性、
+ *       测试连接、保存到本地、恢复默认。
+ * 数据流：与 utils/serverConfig.js 联动 ——
+ *        自定义地址存本地 storage 键 fitnote_custom_server_url，
+ *        优先级：自定义地址 > H5 自动检测 > 代码内 ENV_MODE 静态配置；
+ *        连通性测试调 utils/serverBackup.js 的 isLocalServerAvailable()；
+ *        连接成功后 rememberCurrentBaseUrl() 记住当前地址，下次优先尝试。
+ *        注意：本配置仅作用于"本地后端模式"，微信云开发备份走另一套链路。
+ * ============================================================
+ -->
 <template>
   <scroll-view class="container" :class="{ dark: daySettingsStore.isDarkMode, light: !daySettingsStore.isDarkMode, 'liquid-glass': daySettingsStore.liquidGlassEnabled }">
     <view class="config-card">
       <view class="section-title">服务器地址</view>
       <view class="desc">默认自动检测并连接已保存的服务器地址；切换 WiFi / 手机热点时若连接失败，再手动修改 IP 即可。</view>
 
-      <!-- 自动检测状态 -->
+      <!-- 自动检测状态：onMounted 自动跑一次，可达则记住地址 -->
       <view class="auto-detect-row">
         <view class="auto-detect-status">
           <view v-if="autoChecking" class="status-spinner"></view>
@@ -87,18 +103,21 @@
     data() {
       return {
         daySettingsStore: useDaySettingsStore(),
+        // IP / 端口输入框内容（协议前缀 http:// 固定，端口默认 8088）
         ipInput: '',
         portInput: '8088',
-        testing: false,
-        testResult: null,
+        testing: false,        // "测试连接"按钮 loading
+        testResult: null,      // 测试结果：true 成功 / false 失败 / null 未测
         saving: false,
+        // 自动检测状态
         autoChecking: false,
         autoResult: null, // 'ok' | 'fail' | null
-        currentBaseUrl: getServerBaseUrl(),
-        serverEnv: SERVER_ENV,
+        currentBaseUrl: getServerBaseUrl(), // 当前生效的完整 base URL（响应式展示）
+        serverEnv: SERVER_ENV, // 当前编译环境模式 local/lan/prod
       }
     },
     computed: {
+      /** 预览地址：实时拼出 http://{ip}:{port}，随输入变化 */
       previewUrl() {
         const ip = this.ipInput.trim()
         const port = this.portInput.trim() || '8088'
@@ -106,19 +125,23 @@
         return `http://${ip}:${port}`
       },
     },
+    /** 首次挂载：回显已保存的自定义地址，并自动跑一次连通性检测 */
     mounted() {
       this.loadCurrentConfig()
       this.autoDetect()
     },
     methods: {
+      /** 从 serverConfig.js 读已保存的自定义地址，反解出 IP 和端口回填到输入框 */
       loadCurrentConfig() {
         const customUrl = getCustomServerUrl()
         if (customUrl) {
+          // 形如 http://192.168.1.100:8088 → 拆出 host 和 port
           const match = customUrl.match(/^https?:\/\/([^:]+):(\d+)/)
           if (match) {
             this.ipInput = match[1]
             this.portInput = match[2]
           } else {
+            // 无端口的情况，去掉协议前缀当作 IP
             this.ipInput = customUrl.replace(/^https?:\/\//, '')
           }
         } else {
@@ -134,9 +157,11 @@
         this.autoChecking = true
         this.autoResult = null
         try {
+          // isLocalServerAvailable(showLoading=true) 实际发一次探测请求判断后端在线
           const ok = await isLocalServerAvailable(true)
           this.autoResult = ok ? 'ok' : 'fail'
           if (ok) {
+            // 小程序/App 端无法像 H5 一样自动推导地址，记住最近一次可达地址
             rememberCurrentBaseUrl()
             this.currentBaseUrl = getServerBaseUrl()
           }
@@ -154,12 +179,17 @@
         this.portInput = e.detail.value
         this.testResult = null
       },
+      /** 用输入框内容拼出完整 http://ip:port 地址 */
       buildUrl() {
         const ip = this.ipInput.trim()
         if (!ip) return ''
         const port = this.portInput.trim() || '8088'
         return `http://${ip}:${port}`
       },
+      /**
+       * 测试连接：先把输入地址临时写入自定义地址 storage（立即生效），
+       * 再调 isLocalServerAvailable 探测，展示成功/失败结果。
+       */
       async testConnection() {
         const url = this.buildUrl()
         if (!url) {
@@ -178,6 +208,7 @@
           this.testing = false
         }
       },
+      /** 保存：把当前输入地址持久化到 fitnote_custom_server_url，后续所有请求自动走该地址 */
       saveConfig() {
         const url = this.buildUrl()
         if (!url) {
@@ -190,6 +221,7 @@
         uni.showToast({ title: '保存成功', icon: 'success' })
         this.saving = false
       },
+      /** 恢复默认：清空自定义地址，回退到代码内 ENV_MODE 静态配置 */
       resetConfig() {
         uni.showModal({
           title: '恢复默认',

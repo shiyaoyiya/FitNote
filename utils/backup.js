@@ -88,7 +88,7 @@ function filterDayData(dayData) {
       continue
     }
     
-    // 处理 entries 中的数据（移除 timestamp 字段）
+    // 处理 entries 中的数据（移除 timestamp 字段，过滤占位符与空动作）
     if (key === 'entries' && value && typeof value === 'object') {
       const filteredEntries = {}
       for (const [actionName, actionEntries] of Object.entries(value)) {
@@ -97,7 +97,9 @@ function filterDayData(dayData) {
           continue
         }
         
-        filteredEntries[actionName] = actionEntries.map(entry => {
+        // 跳过占位符组（模板预设但未填写的空槽位 isPlaceholder=true），
+        // 再移除 timestamp 字段；过滤后无有效组则整个动作不写入备份
+        const cleaned = actionEntries.filter(entry => entry && !entry.isPlaceholder).map(entry => {
           if (!entry || typeof entry !== 'object') return entry
           
           const filteredEntry = {}
@@ -108,6 +110,9 @@ function filterDayData(dayData) {
           }
           return filteredEntry
         })
+        if (cleaned.length > 0) {
+          filteredEntries[actionName] = cleaned
+        }
       }
       filtered[key] = filteredEntries
       continue

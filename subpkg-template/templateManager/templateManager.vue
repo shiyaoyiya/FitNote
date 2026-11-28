@@ -1,3 +1,18 @@
+<!--
+ * ============================================================
+ * 页面：模板中心（训练模板管理页）
+ * 路由：/subpkg-template/templateManager/templateManager
+ *       入口：首页"训练模板"卡片 navigateTo 进入（index.vue goToTemplateManager）
+ * 职责：模板总入口，顶部双 Tab 切换「本地模板」与「模板广场」；
+ *       管理本地训练模板列表（增删改、跳转模板详情编辑）、
+ *       模板导入/导出（JSON 文件）、以及左右滑动手势切 Tab。
+ * 数据流：本地模板全部来自 Pinia templateStore（storage 键 fitness_templates），
+ *        onLoad/onShow 时 templateStore.load() 从本地 storage 读入；
+ *        模板广场数据由子组件 TemplateSquareTab 自行请求后端（此处不直接交互）；
+ *        导入时由 TemplateImportExport 解析 JSON 后回调 handleImport，
+ *        逐模板按同名策略覆盖/跳过，最终 templateStore.save() 写回本地 storage。
+ * ============================================================
+ -->
 <template>
   <view class="container" :class="{ dark: daySettingsStore.isDarkMode, light: !daySettingsStore.isDarkMode, 'liquid-glass': daySettingsStore.liquidGlassEnabled }"
     @touchstart="onPageTouchStart" @touchmove="onPageTouchMove" @touchend="onPageTouchEnd">
@@ -58,32 +73,40 @@ export default {
     return {
       daySettingsStore: useDaySettingsStore(),
       templateStore: useTemplateStore(),
+      // 当前激活 Tab：local=本地模板 / square=模板广场
       activeTab: 'local',
+      // 模板广场 Tab 是否已挂载：懒加载，首次切到广场才渲染，避免一进页面就请求后端
       squareMounted: false,
+      // 导入/导出弹窗显隐
       showImportExport: false,
       tabs: [
         { key: 'local', label: '📁 本地模板' },
         { key: 'square', label: '🏪 模板广场' },
       ],
-      swipeStartX: 0,
-      swipeStartY: 0,
-      swipeStartTime: 0,
-      swipeDeltaX: 0,
-      swipeViewWidth: 0,
-      swipeNoTransition: false,
-      swipeIsTracking: false,
-      blockSwipe: false,
-      tabRects: [],
+      // —— 左右滑动切 Tab 的手势追踪状态（见 onPageTouchStart/Move/End）——
+      swipeStartX: 0,       // 手势起点 X
+      swipeStartY: 0,       // 手势起点 Y（用于区分横滑/竖滑）
+      swipeStartTime: 0,    // 手势起点时间（用于计算滑动速度）
+      swipeDeltaX: 0,       // 当前实时横向位移（驱动高亮框跟手移动）
+      swipeViewWidth: 0,    // Tab 栏容器宽度（用于位移比例换算）
+      swipeNoTransition: false, // 手势过程中关闭高亮框过渡动画，避免跟手延迟
+      swipeIsTracking: false, // 是否正在追踪本次手势
+      blockSwipe: false,    // 卡片内部正在侧滑删除时，禁止页面切 Tab
+      tabRects: [],         // 各 Tab 项的 left/width 实测值（measureTabRects 测量）
       tabRectsMeasured: false,
     }
   },
   computed: {
+    // 当前激活 Tab 在 tabs 数组中的下标
     activeIndex() {
       return this.tabs.findIndex(t => t.key === this.activeTab)
     },
+    // 传给导入/导出弹窗的本地模板列表（直接读 store，与 LocalTemplates 子组件同源）
     localTemplates() {
       return this.templateStore.templates || []
     },
+    // 顶部高亮框的实时样式：根据当前 Tab 位置 + 手势位移做插值，
+    // 实现手指滑动时高亮框在两个 Tab 之间平滑跟手移动的效果
     tabHighlightStyle() {
       if (!this.tabRectsMeasured || this.tabRects.length === 0) return { opacity: 0 }
       const curIdx = this.activeIndex
@@ -111,11 +134,13 @@ export default {
       }
     },
   },
+  // 页面首次加载：读主题设置、读本地模板、测量 Tab 栏位置（高亮框定位依赖）
   onLoad() {
     this.daySettingsStore.load()
     this.templateStore.load()
     this.measureTabRects()
   },
+  // 每次显示本页都重新加载模板：从模板详情页增删动作返回后，列表数量要刷新
   onShow() {
     // 每次回到模板中心都重新读取模板数据，
     // 确保从详情页增删动作返回后列表数量是最新的
@@ -123,6 +148,8 @@ export default {
     this.measureTabRects()
   },
   methods: {
+    // 实测每个 Tab 项的位置/宽度（相对于 Tab 栏容器），供高亮框定位与手势插值使用；
+    // 用 setTimeout 等 DOM 渲染稳定后再 query
     measureTabRects() {
       this.$nextTick(() => {
         setTimeout(() => {
@@ -145,6 +172,7 @@ export default {
       })
     },
 
+    // —— 子组件 LocalTemplates 卡片侧滑删除时，通知父级屏蔽页面切 Tab 手势 ——
     onSlideTouchStart() {
       this.blockSwipe = true
     },
@@ -152,6 +180,7 @@ export default {
       this.blockSwipe = false
     },
 
+    // 页面级触摸开始：记录手势起点，开始追踪横向滑动
     onPageTouchStart(e) {
       if (e.touches.length !== 1) return
       // 卡片正在滑动/拖拽时，禁止页面切换手势
@@ -165,6 +194,8 @@ export default {
       if (!this.tabRectsMeasured) this.measureTabRects()
     },
 
+    // 页面级触摸移动：仅当横向位移明显大于纵向位移（阈值 1.9 倍）才判定为横滑切 Tab，
+    // 否则视为列表纵向滚动，不拦截
     onPageTouchMove(e) {
       if (!this.swipeIsTracking || e.touches.length !== 1) return
       if (this.blockSwipe) return
@@ -177,6 +208,8 @@ export default {
       if (e.cancelable) e.preventDefault()
     },
 
+    // 页面级触摸结束：根据位移距离 + 滑动速度判定是否翻到相邻 Tab；
+    // 不满足阈值则回弹（swipeDeltaX 清零，高亮框归位）
     onPageTouchEnd(e) {
       if (!this.swipeIsTracking) return
       this.swipeIsTracking = false
@@ -206,6 +239,7 @@ export default {
       this.measureTabRects()
     },
 
+    // 切 Tab：点击 Tab 项或手势触发都会走这里；首次切到模板广场时才挂载其子组件（懒加载）
     switchTab(key, fromClick) {
       if (fromClick) {
         uni.vibrateShort()
@@ -217,6 +251,9 @@ export default {
       this.measureTabRects()
     },
 
+    // 导入模板回调：来自 TemplateImportExport 弹窗解析出的模板数组；
+    // 逐模板按名称查重，同名弹框让用户选「覆盖」或「跳过」，新模板则生成唯一 id 后追加；
+    // 最后统一 templateStore.save() 写入本地 storage（fitness_templates 键）
     async handleImport(importedTemplates) {
       if (!Array.isArray(importedTemplates) || importedTemplates.length === 0) {
         uni.showToast({ title: '没有可导入的模板', icon: 'none' })

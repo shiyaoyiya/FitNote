@@ -1,6 +1,26 @@
+<!--
+ * ============================================================
+ * 页面：训练模板详情（编辑单个训练模板）
+ * 路由：/subpkg-template/templateDetail/templateDetail?template=<模板名>
+ *       入口：模板中心 → 本地模板卡片点击（LocalTemplates.vue 跳转，模板名经 encodeURIComponent）
+ * 职责：编辑一个本地训练模板——重命名、动作列表拖拽排序、侧滑删除动作、
+ *       给每个动作设置组数、从动作库搜索添加动作、编辑动作的部位/单侧属性、
+ *       设置模板配色（预设色 + 自定义色，长按删除自定义色）。
+ * 数据流：本页全程纯本地，不直接请求后端。
+ *   - 模板本体：Pinia templateStore（storage 键 fitness_templates），
+ *     模板对象结构 { id, name, actions: [动作名...], actionSets: {动作名: 组数},
+ *                    color, customColors: [{name,value}], actionOrder, actionWeights }；
+ *   - 动作库：Pinia actionStore（动作名列表 / categories / subcategories / isUnilateral）；
+ *   - 跨页暂存：跳动作历史页前把当前列表写入 storage 键
+ *     temp_template_actions_backup（onShow 取回后清掉）；
+ *     temp_template_actions_last_state 做 30 秒内的快速恢复，避免返回时闪烁。
+ *   所有修改通过 tplStore.save() 统一写回 fitness_templates。
+ * ============================================================
+ -->
 <template>
   <view class="container"
     :class="{ dark: daySettingsStore.isDarkMode, light: !daySettingsStore.isDarkMode, 'liquid-glass': daySettingsStore.liquidGlassEnabled }">
+    <!-- 顶部固定栏：模板名重命名，失焦(onNameBlur)时调 tplStore.renameTemplate -->
     <view class="header-fixed">
       <view class="input-wrapper">
         <text class="pen-icon">重命名：️️</text>
@@ -8,6 +28,7 @@
       </view>
     </view>
 
+    <!-- 中间动作列表区：movable-area 实现拖拽排序，每个动作卡片支持侧滑出删除按钮 -->
     <view class="mid-scroll">
       <movable-area v-if="showList" class="movable-area" :style="{ height: chosenActions.length * 130 + 'rpx' }">
         <view v-for="(item, index) in chosenActions" :key="'slot'+index" class="item-slot"
@@ -40,6 +61,7 @@
       </movable-area>
     </view>
 
+    <!-- 底部固定栏：当前模板配色展示 + 添加动作 / 保存按钮（保存实际由 saveToStore 自动写库） -->
     <view class="footer-fixed">
       <view class="color-display" @click="showColorPopup = true">
         <span class="color-text">模板配色：</span>
@@ -54,6 +76,7 @@
       </view>
     </view>
 
+    <!-- 弹窗：给当前动作设置组数（1~20），支持 -1/+1、预设 2/3/4/5、自定义输入 -->
     <view v-if="showSetSelectorPopup" class="popup-overlay" @click.self="closeSetSelector">
       <view class="overlay-bg" @click="closeSetSelector"></view>
       <view class="set-selector-panel glass-panel slide-up" @click.stop>
@@ -94,6 +117,7 @@
       </view>
     </view>
 
+    <!-- 弹窗：从动作库搜索/多选添加动作；已添加过的动作标灰不可重复选 -->
     <view v-if="showAddActionPopup" class="popup-overlay action-picker-overlay" @click.self="closeAddActionPopup">
       <view class="overlay-bg" @click="closeAddActionPopup"></view>
       <view class="modal-panel action-picker-panel glass-panel fade-in" @click.stop>
@@ -131,6 +155,7 @@
       </view>
     </view>
 
+    <!-- 弹窗：选择模板配色（自定义色在前、预设色在后），长按自定义色可删除 -->
     <view v-if="showColorPopup" class="color-popup-overlay" @click.self="closeColorPopup" @click="closeColorPopup">
       <view class="overlay-bg"></view>
       <view class="color-picker-card glass-panel" @click.stop>
@@ -172,6 +197,7 @@
       </view>
     </view>
 
+    <!-- 弹窗：新增自定义颜色（名称 + 6 位 HEX 色码），校验通过后存入模板 customColors -->
     <view v-if="showCustomColorPopup" class="color-popup-overlay" @click.self="closeCustomColorPopup"
       @click="closeCustomColorPopup">
       <view class="overlay-bg"></view>
@@ -208,6 +234,7 @@
       </view>
     </view>
 
+    <!-- 弹窗：编辑动作本体——名称、所属身体部位（多选）、细分部位、是否单侧动作 -->
     <view v-if="showEditPopup" class="popup-overlay" @click.self="closeEditPopup">
       <view class="overlay-bg" @click="closeEditPopup"></view>
       <view class="popup-panel slide-up" @click.stop>
@@ -265,6 +292,8 @@
 </template>
 
 <script>
+  // Pinia stores：模板本体（fitness_templates）、动作库（动作名/部位/单侧）、主题设置
+  // 预设颜色常量来自 utils/color.js，与自定义颜色合并展示在配色弹窗
   import {
     useTemplateStore
   } from '@/stores/template.js'
@@ -280,6 +309,7 @@
     data() {
       return {
         daySettingsStore: useDaySettingsStore(),
+        // —— 动作列表拖拽/侧滑手势状态（movable-view 重排序 + 侧滑删除）——
         rowHeight: 80,
         listKey: 0,
         _isMounted: false,
@@ -295,17 +325,21 @@
         startTime: 0,
         isClick: false,
         lastTargetIdx: -1,
+        // —— 模板核心数据（与 tplStore 中模板对象对应）——
+        // templateName=当前编辑名(可能已重命名)；originalName=进入页面时的原始名，用于按名查 store
         templateName: '',
         originalName: '',
-        chosenActions: [],
-        chosenActionSets: {},
+        chosenActions: [],            // 动作名有序数组（拖拽排序/侧滑删除都改这里），保存为模板.actions
+        chosenActionSets: {},          // 映射 {动作名: 组数}，保存为模板.actionSets
         currentColor: '',
+        // —— 各弹窗显隐状态 ——
         showAddActionPopup: false,
         showSetSelectorPopup: false,
         setSelectorIdx: -1,
         setSelectorValue: 4,
         filteredActions: [],
         selectedActionIdxs: [],
+        // —— 配色弹窗状态（预设色 + 自定义色，长按删除自定义色）——
         showColorPopup: false,
         showCustomColorPopup: false,
         newColorName: '',
@@ -319,6 +353,7 @@
         searchFocus: false,
         lastVibrateTime: 0,
         isNavigating: false,
+        // —— 编辑动作弹窗状态（改动作库中该动作的名称/部位/单侧属性）——
         showEditPopup: false,
         editingAction: null,
         editingActionIndex: -1,
@@ -328,15 +363,18 @@
         editFormIsUnilateral: false
       }
     },
+    // —— 计算属性 ——
     computed: {
+      // 当前模板在 store 中的 id（按 originalName 查找），重命名/删除时用
       templateId() {
         const template = this.tplStore.templates.find(t => t.name === this.originalName)
         return template ? template.id : null
       },
+      // 实时校验自定义色 HEX 输入是否合法（#RRGGBB 或 #RGB），驱动预览框颜色
       isValidHex() {
-        // 简单的正则判断是否为合法的 Hex 颜色代码
         return /^#([A-Fa-f0-9]{6}|[A-Fa-f0-9]{3})$/.test(this.newColorCode);
       },
+      // 配色弹窗展示列表：当前模板的自定义色 + 全局预设色（自定义色在前，长按可删）
       displayColors() {
         const {
           customColors
@@ -346,10 +384,13 @@
           ...this.presetColors
         ]
       },
+      // 动作身体部位选项（来自动作库 actStore.categories，供编辑动作弹窗多选）
       categoryOptions() {
         return this.actStore.categories
       }
     },
+    // —— 页面生命周期 ——
+    // onLoad：接收路由参数 template=<模板名>，初始化 store 并加载模板详情
     onLoad(options) {
       if (options.template) {
         this.templateName = decodeURIComponent(options.template);
@@ -367,6 +408,8 @@
 
       this.loadTemplateDetail();
     },
+    // onShow：从动作历史页等子页返回时，先看 temp_template_actions_backup 是否带回了未保存的修改；
+    // 没有则走 loadTemplateDetail 从 store 重新读（30 秒内优先用 last_state 快速恢复，避免闪烁）
     onShow() {
       this.tplStore.load()
 
@@ -384,6 +427,8 @@
         this.loadTemplateDetail(true)
       }
     },
+    // onHide：页面切到后台/跳转走之前，把当前动作列表暂存到 temp_template_actions_last_state，
+    // 供 30 秒内快速恢复；同时清掉上一次的 backup
     onHide() {
       if (this.chosenActions && this.chosenActions.length > 0) {
         uni.setStorageSync('temp_template_actions_last_state', {
@@ -398,6 +443,7 @@
 
       uni.removeStorageSync('temp_template_actions_backup');
     },
+    // onUnload：页面销毁，清理跨页暂存键与拖拽状态
     onUnload() {
       this._isMounted = false;
       this.isRefreshing = false;
@@ -408,6 +454,7 @@
       this.isNavigating = false;
       this.isDragMode = false;
     },
+    // mounted：算行动条 rowHeight（rpx 转 px：屏宽/750*130rpx），等 DOM 后初始化 movable-view 位置
     mounted() {
       this._isMounted = true;
       this.daySettingsStore.load();
@@ -421,6 +468,8 @@
         }, 100);
       });
     },
+    // —— 侦听器 ——
+    // chosenActions 变化（增删/重排）后重新对齐 movable-view 的 itemY 位置
     watch: {
       chosenActions: {
         handler(newVal) {
@@ -432,7 +481,9 @@
         }
       }
     },
+    // —— 方法 ——
     methods: {
+      // 按 chosenActions 当前顺序重算每个 movable-view 的 Y 坐标（行号*rowHeight），并对齐侧滑偏移数组长度
       initPositions() {
         console.log('initPositions 调用，chosenActions长度:', this.chosenActions.length);
 
@@ -463,6 +514,7 @@
           console.log('initPositions 完成，itemY:', this.itemY);
         }).exec();
       },
+      // 长按动作卡片进入拖拽排序模式：振动反馈 + 清空该卡的侧滑偏移
       onDragTrigger(idx) {
         this.isDragTriggered = true;
         this.hasSwapped = false;
@@ -480,6 +532,7 @@
         this.lastVibrateTime = Date.now();
         console.log('开始拖拽，索引：', idx);
       },
+      // 拖拽中：位移超过半行高就与相邻卡片交换位置（实际改 chosenActions 数组顺序），否则夹紧在合法区间；交换时再振动一次
       onDragMove(e, idx) {
         if (!this.isDragMode || this.dragIdx !== idx) return;
 
@@ -532,6 +585,7 @@
           }
         }
       },
+      // 拖拽结束：退出拖拽模式，重新对齐位置并把新顺序写回 store（saveToStore）
       onDragEnd() {
         if (!this.isDragTriggered) return;
 
@@ -567,6 +621,12 @@
           });
         }, 150);
       },
+      /**
+       * 把当前页面编辑态写回 store 中对应的模板对象（再由 store.save() 持久化到 fitness_templates）：
+       *   actions     = chosenActions（动作名有序数组）
+       *   actionSets  = chosenActionSets（动作名→组数）
+       *   actionOrder 也同步为当前顺序；每次拖拽/改组数/增删动作后都会调一次
+       */
       saveToStore() {
         if (this.isNavigating) return;
 
@@ -593,6 +653,7 @@
           this.$set(this.slideOffset, idx, 0);
         }
       },
+      // 卡片侧滑手势：横滑距离明显大于纵滑时才把卡片往左移露出删除按钮（最大 -100px），否则放行页面纵向滚动
       onTouchMove(e, idx) {
         if (this.isDragMode) return;
 
@@ -626,6 +687,7 @@
           this.$set(this.slideOffset, idx, 0);
         }
       },
+      // 侧滑抬手：滑过 -50px 就停在 -80px 露出删除按钮，否则回弹到 0
       onTouchEnd(e, idx) {
         if (this.isDragMode) return;
 
@@ -639,6 +701,7 @@
         this.startX = 0;
         this.startTime = 0;
       },
+      // 确认后从 chosenActions 与 store 中删除该动作，重载列表并复位侧滑偏移
       handleDelete(idx) {
         uni.showModal({
           title: '确认删除',
@@ -671,6 +734,12 @@
           }
         });
       },
+      /**
+       * 加载模板详情到页面编辑态：
+       * 1) 非强制刷新时，先看 temp_template_actions_last_state 是否在 30 秒内——是则直接用它恢复，避免闪；
+       * 2) 否则调 tplStore.loadTemplateDetail(模板名) 从 fitness_templates 读出模板对象，
+       *    拆出 actions（动作名数组）→ chosenActions、actionSets（动作名→组数）→ chosenActionSets、color → currentColor。
+       */
       loadTemplateDetail(forceRefresh = false) {
         if (!this.templateName) return;
 
@@ -705,6 +774,7 @@
           this.slideOffset = new Array(this.chosenActions.length).fill(0);
         });
       },
+      // 跳转该动作的历史训练记录页（subpkg-secondary/actionHistory）
       goToHistory(idx) {
         if (this.isDragMode) return;
         const actName = this.chosenActions[idx];
@@ -719,6 +789,8 @@
           }
         });
       },
+      // 模板名失焦：与原名相同则忽略；否则先把旧名关联的历史训练日颜色迁到新名，
+      // 再调 tplStore.renameTemplate(id, 新名)，重名则回滚；成功后更新导航栏标题并重载详情
       onNameBlur() {
         const oldName = this.originalName.trim()
         const newName = this.templateName.trim()
@@ -766,6 +838,7 @@
           icon: 'success'
         })
       },
+      // 重命名后遍历 fitness_daydata_* 训练日数据，把旧模板名下记录的颜色补到新名上，保持历史训练日颜色一致
       preserveTemplateColorInHistory(templateName, templateColor) {
         if (!templateColor) return;
 
@@ -793,6 +866,7 @@
           console.error('保存模板颜色到历史数据时出错:', error);
         }
       },
+      // 确认添加：把勾选的动作追加到 chosenActions，默认给 4 组；已在列表中的跳过；最后 saveToStore + 重载
       addSelectedAction() {
         if (this.selectedActionIdxs.length === 0) {
           uni.showToast({
@@ -824,6 +898,7 @@
           uni.showToast({ title: '所选动作已在模板中', icon: 'none' });
         }
       },
+      // 选中某色：写回模板.color 并关闭弹窗
       selectColor(c) {
         this.tplStore.setColor(this.templateName, c)
         this.currentColor = c
@@ -837,6 +912,7 @@
         this.showColorPopup = false
         this.showCustomColorPopup = true
       },
+      // 校验名称非空 + 6 位 HEX 合法后，调 tplStore.addCustomColor 存到模板.customColors
       addCustomColor() {
         const name = this.newColorName.trim()
         const code = this.newColorCode.trim()
@@ -874,6 +950,7 @@
       },
       // 关键修改3：完善长按删除逻辑
       // 修复后的长按删除自定义颜色逻辑
+      // 长按自定义色删除：预设色/当前正在使用的色都不允许删，确认后按 displayColors 中的索引删 customColors[idx]
       handleColorLongPress(idx, colorObj) {
         // 1. 判断是否是预设颜色（预设颜色不允许删除）
         const isPresetColor = this.presetColors.some(pc => pc.value === colorObj.value);
@@ -944,6 +1021,7 @@
           }
         });
       },
+      // 底部保存按钮：编辑其实已实时写库（saveToStore），这里只提示并返回上一页
       saveTemplate() {
         uni.showToast({
           title: '保存成功',
@@ -982,6 +1060,7 @@
           this.selectedActionIdxs.splice(i, 1)
         }
       },
+      // 按搜索关键字过滤动作库动作名（不区分大小写），空关键字则全量列出
       filterActions() {
         const kw = this.searchKeyword.trim().toLowerCase()
         const all = this.actStore ? this.actStore.actionNames : []
@@ -1019,6 +1098,7 @@
         const yiq = (r * 299 + g * 587 + b * 114) / 1000
         return yiq >= 128 ? '#000000' : '#FFFFFF'
       },
+      // 点击动作卡：从动作库取该动作的名称/部位/细分部位/单侧标志，回填到编辑表单
       openEditPopup(idx) {
         if (this.isDragMode) return;
         if (!this.chosenActions || !this.chosenActions[idx]) return;
@@ -1079,10 +1159,12 @@
           subs.splice(idx, 1);
         }
       },
+      // 取某动作在当前模板里的组数，未设置默认 4 组
       getSetCount(idx) {
         const actName = this.chosenActions[idx];
         return this.chosenActionSets[actName] || 4;
       },
+      // 打开组数选择弹窗：把当前动作已存的组数回填到选择器
       openSetSelector(idx) {
         if (this.isDragMode) return;
         this.setSelectorIdx = idx;
@@ -1100,6 +1182,7 @@
           this.setSelectorValue = newVal;
         }
       },
+      // 确认组数：写入 chosenActionSets[动作名]，saveToStore 持久化，关闭弹窗
       confirmSetChange() {
         if (this.setSelectorIdx === -1) return;
         const actName = this.chosenActions[this.setSelectorIdx];
@@ -1111,6 +1194,7 @@
           icon: 'success'
         });
       },
+      // 校验名称/部位后，调 actStore.updateAction 改动作库本体；若动作名变了，同步更新 chosenActions 并 saveToStore
       confirmEdit() {
         const name = this.editFormName.trim();
         if (!name) {

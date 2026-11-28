@@ -1,3 +1,19 @@
+<!--
+  页面：FitNote 首页（日历月视图 + 今日训练入口）
+  路由：/pages/index/index（pages.json 第一个页面，小程序启动默认落地页；tabBar 首页）
+  职责：
+    1. 月历视图：按天分格显示，每个日期格根据当天训练模板着色/显示模板名/重量
+    2. 左右滑动手势切换上/下个月（三屏 pre-render：prev / current / next）
+    3. 今日训练快捷按钮：已训练则进入当天详情；配了分化计划则按"周计划/循环计划"自动套用模板进入
+    4. 底部固定四宫格：训练统计 / 数据备份 / 训练模板 / 动作库；右上角头像 MoreMenu 侧边抽屉
+    5. 周容量对比：本周 vs 上周总重量（kg），+/- 涨跌提示
+  数据流：
+    - 读：本地 storage 键 fitness_daydata_<date>，结构 { templates:{<模板名>:{totalWeight,actionWeights,color}}, color, isRestDay }
+    - 写：点日期颜色/有氧/休息日弹窗后直接 uni.setStorageSync 回写对应日期键
+    - 缓存：dayDataCacheStore 提供月维度缓存（buildMonthDaysData）与周容量统计缓存（getWeekStats），避免每次渲染全量扫 storage
+    - 头像：me() 取当前登录用户 → downloadAndCacheAvatar 预下载为 base64 离线兜底（与 profile.vue 同口径）
+  双模式说明：训练数据本身全部存本地 storage（云开发/本地后端都一样），双模式只影响账号、头像和备份。
+-->
 <template>
   <view class="container" :class="{ dark: daySettingsStore.isDarkMode, light: !daySettingsStore.isDarkMode, 'liquid-glass': daySettingsStore.liquidGlassEnabled }">
     <!-- 顶部：年月 -->
@@ -160,25 +176,31 @@
     },
     data() {
       return {
+        // 当前展示的年月（curMonth 0-11）
         curYear: 0,
         curMonth: 0,
+        // 当前月每天的格子数组：{ key, day, full(YYYY-MM-DD), isToday, isEmpty }
         monthDays: [],
         monthKey: 0,
+        // 本地 storage 中每日数据的键前缀
         DAYDATA_PREFIX: 'fitness_daydata_',
         todayTrainBtnVisible: true,
 
         presetColors: PRESET_COLORS,
 
+        // 本周/上周总重量（kg）与涨跌文案
         thisWeekTotal: 0,
         lastWeekTotal: 0,
         diffText: '0kg',
         diffClass: 'diff-neutral',
 
+        // 各类弹窗开关
         showMoreMenu: false,
         showGuidePanel: false,
         showQuickWeight: false,
         userProfileStore: null,
 
+        // 有氧详情弹窗 / 休息日详情弹窗
         showAerobicDetail: false,
         aerobicDetail: {
           date: '',
@@ -192,30 +214,37 @@
           reason: '',
           color: ''
         },
-        canSlide: true,
-        isAnimating: false,
-        slideOffset: 0,
+        // ===== 月历左右滑动手势状态机 =====
+        canSlide: true,         // 是否允许响应滑动
+        isAnimating: false,      // 切换动画进行中，屏蔽二次手势
+        slideOffset: 0,          // translateX 像素偏移
         isSliding: false,
-        slideDirection: 0,
+        slideDirection: 0,       // 1=向右滑(上一月) / -1=向左滑(下一月)
         touchStartX: 0,
         touchStartY: 0,
-        slideThreshold: 50,
-        currentMonthView: 0,
+        slideThreshold: 50,      // 滑动超过 50px 才触发切月
+        currentMonthView: 0,     // 三屏定位：-1 上一月 / 0 当前 / 1 下一月
         prevMonthDays: [],
         nextMonthDays: [],
+        // 本页面运行期的单日数据缓存（月切换时清空，避免读到旧月数据）
         dayDataCache: {},
         daySettingsStore: null,
+        // 分化计划设置弹窗（长按今日训练按钮弹出）
         showSplitPlan: false,
+        // 头像缓存版本号：prefetchAvatar 下载完 base64 后自增，触发 moreBtnAvatar 重算
         authVersion: 0,
       }
     },
     computed: {
+      /** 动作库动作名列表（透传给子组件） */
       actionNames() {
         return this.actionStore.actionNames
       },
+      /** 全局训练模板列表（透传） */
       templates() {
         return this.templateStore.templates
       },
+      /** 分化计划配置（周计划/循环计划），未加载完时给空兜底 */
       splitPlan() {
         if (!this.daySettingsStore) return {
           enabled: false,
@@ -223,6 +252,10 @@
         }
         return this.daySettingsStore.splitPlan
       },
+      /**
+       * 更多菜单按钮上的头像：优先 base64 缓存（离线可用），否则原始 URL
+       * 依赖 authVersion：prefetchAvatar 下载完 base64 后自增触发重算
+       */
       moreBtnAvatar() {
         this.authVersion
         try {
@@ -235,6 +268,13 @@
           return resolveAvatarUrl(url)
         } catch (e) { return '' }
       },
+      /**
+       * 今日训练按钮文案：
+       * 1) 今天已有训练记录 → "今日训练：<最后一个模板名>"
+       * 2) 否则若开了分化计划：周计划→"周X：<模板名/休息>"；循环计划→"第N天：<模板名/休息>"
+       * 3) 都没有 → "开始训练"
+       * 依赖 dayDataCacheStore.cacheVersion：当天数据变了会重算
+       */
       todayBtnText() {
         this.dayDataCacheStore.cacheVersion
         const todayStr = this.formatDate(new Date())
@@ -262,6 +302,7 @@
             }
           } else {
             if (plan.cycleDays && plan.cycleDays.length > 0) {
+              // 循环计划：根据今天日期算出当前是循环第几天
               const idx = this.daySettingsStore.getCycleIndex(todayStr, this.dayDataCacheStore)
               const dayPlan = plan.cycleDays[idx]
               if (dayPlan && dayPlan.enabled && dayPlan.template) {
@@ -275,6 +316,7 @@
         }
         return '开始训练'
       },
+      /** 今天是否已经在分化计划里排了模板（用于决定今日按钮是否高亮） */
       todayHasTemplate() {
         this.dayDataCacheStore.cacheVersion
         const plan = this.splitPlan
@@ -297,6 +339,7 @@
         }
         return false
       },
+      /** 是否在小程序端（条件编译：H5/App 端为 false，用于屏蔽 CSV 导出） */
       isMiniProgram() {
         // #ifdef MP-WEIXIN || MP-ALIPAY || MP-BAIDU || MP-TOUTIAO || MP-QQ
         return true
@@ -305,6 +348,7 @@
       },
     },
     created() {
+      // 初始化五个 Pinia store：动作库、模板库、当日数据索引、当日设置、用户资料
       this.actionStore = useActionStore()
       this.actionStore.load()
       this.templateStore = useTemplateStore()
@@ -318,8 +362,10 @@
       this.userProfileStore.load()
     },
     onShow() {
+      // 每次回到首页都重算头像版本号 + 预热头像缓存
       this.authVersion++
       this.prefetchAvatar()
+      // 支持从"年度总览"页点某月跳回首页时定位到指定年月（临时 storage 键）
       const selectedYear = uni.getStorageSync('selectedYear');
       const selectedMonth = uni.getStorageSync('selectedMonth');
 
@@ -331,10 +377,12 @@
         uni.removeStorageSync('selectedMonth');
       }
 
+      // 每次切回前台都重载一遍 store（其他页面可能改了模板/设置）
       this.actionStore.load()
       this.templateStore.load()
       this.daySettingsStore.load()
 
+      // 重置滑动状态，重建当前月+相邻两月的格子数据
       this.resetSlideStateForSwitch();
       this.dayDataCache = {};
       this.currentMonthView = 0;
@@ -347,6 +395,7 @@
       });
     },
     onLoad(options) {
+      // 支持从外部带 ?year=&month= 直接打开指定月
       const now = new Date()
       this.curYear = (options && options.year) ? Number(options.year) : now.getFullYear()
       this.curMonth = (options && (typeof options.month !== 'undefined')) ? Number(options.month) : now.getMonth()
@@ -501,6 +550,7 @@
         }
         return null;
       },
+      /** 某一天所有模板的总容量（kg）：累加每个模板的 totalWeight（已含该模板下所有动作容量之和） */
       getTotalWeight(fullDate) {
         const dayData = this.getDayData(fullDate);
         if (
@@ -525,6 +575,14 @@
         this.curMonth = today.getMonth();
         this.buildMonthDays(this.curYear, this.curMonth);
       },
+      /**
+       * 组装某个月的格子数据（本地组装，不请求后端）：
+       * 1) 先查 dayDataCacheStore 的月缓存，命中则直接用（isToday 标记按今天重算）
+       * 2) 否则按当月天数生成格子数组：前面补上月占位空白天，后面排当月每天
+       * 3) 把生成结果写回月缓存（isToday 置 false 缓存），下次直接命中
+       * 注意：格子里只存"日期"信息，颜色/重量等训练数据是通过 getTemplateColor / getTotalWeight
+       *       在子组件 CalendarMonth 渲染时回调当天日期动态查 storage 的，避免整月数据全量塞进 props
+       */
       buildMonthDaysData(year, month) {
         const todayStr = this.formatDate(new Date());
 
@@ -631,6 +689,7 @@
         return m;
       },
       formatDate,
+      /* ========== 月历左右滑动手势：三屏 pre-render 方案 ========== */
       onTouchStart(e) {
         if (!this.canSlide || this.isAnimating) return;
 
@@ -640,6 +699,7 @@
         this.isSliding = false;
       },
 
+      /** 松手后判断：水平位移超过 50px 且明显大于垂直位移，才切月（避免上下滚动被误判） */
       onTouchEnd(e) {
         if (!this.canSlide || this.isAnimating) return;
 
@@ -790,6 +850,12 @@
           }, 300);
         });
       },
+      /**
+       * 点日历上某一天后的路由分发：
+       * - 休息日 → 弹休息日详情弹窗（看理由/改颜色）
+       * - 只有 1 个模板且无动作记录（即有氧日）→ 弹有氧详情弹窗
+       * - 其他力量训练日 → navigateTo 到 /pages/index/day?date=YYYY-MM-DD 进入训练录入页
+       */
       handleDateClick(full) {
         const dayData = this.getDayData(full);
         if (dayData.isRestDay) {
@@ -859,6 +925,12 @@
         sunday.setDate(monday.getDate() + 6);
         return [this.formatDate(monday), this.formatDate(sunday)];
       },
+      /**
+       * 统计 [start, end] 日期范围内的总重量（kg）：
+       * - 有周统计缓存则直接返回（避免每次 onShow 都扫 7 天 storage）
+       * - 无缓存则逐日遍历：跳过有氧日和无动作记录的空模板，累加每个力量模板的 totalWeight
+       * - 结果写回周统计缓存
+       */
       calcTotalInRange(start, end, forceRefresh = false) {
         const s = new Date(start.replace(/\./g, '/').replace(/-/g, '/'));
         const e = new Date(end.replace(/\./g, '/').replace(/-/g, '/'));
@@ -902,6 +974,10 @@
         return Math.ceil((((d - yearStart) / 86400000) + 1) / 7);
       },
 
+      /**
+       * 计算本周（周一~周日）和上周的总重量差，更新 diffText / diffClass
+       * 这是首页日历下方"本周比上周 +120kg"那一行的数据源
+       */
       calcWeeklyTotals() {
         const today = new Date();
         const [thisMon, thisSun] = this.getWeekRange(today);
@@ -943,6 +1019,11 @@
         })
       },
 
+      /**
+       * 读某一天的训练数据：先查本页面 dayDataCache 内存缓存，未命中再读 storage
+       * storage 键：fitness_daydata_<YYYY-MM-DD>
+       * 结构：{ templates:{<模板名>:{totalWeight,actionWeights,color,isAerobic}}, color, isRestDay, restReason }
+       */
       getDayData(fullDate) {
         if (!fullDate) return {};
         if (this.dayDataCache[fullDate]) {
@@ -952,6 +1033,14 @@
         this.dayDataCache[fullDate] = data;
         return data;
       },
+      /**
+       * 计算某日期格的背景色（优先级从高到低）：
+       * 1) 休息日且有自定义 color
+       * 2) 当天 dayData 顶层 color
+       * 3) 当天最后一个模板自身存的 color
+       * 4) 全局模板列表里同名模板的 color
+       * 5) 有训练数据但没颜色 → 用预设色第一个兜底
+       */
       getTemplateColor(fullDate) {
         const dayData = this.getDayData(fullDate);
 
@@ -1045,6 +1134,13 @@
       },
 
       /* ========== 今日训练快捷按钮 ========== */
+      /**
+       * "今日训练"大按钮点击：
+       * 1) 今天已有训练记录 → 直接进当天详情
+       * 2) 开了分化计划且今天排了模板 → 带 ?tpl=模板名 进当天页自动套用；循环计划会先 advanceCycleOffset 推进循环日
+       * 3) 今天排的是休息日 → toast 提示
+       * 4) 都没配 → 进空的当天页让用户自己选模板
+       */
       onTodayBtnClick() {
         const now = new Date()
         const todayStr = this.formatDate(now)
@@ -1211,7 +1307,7 @@
         // 推荐功能已移除
       },
 
-      /* ========== CSV 导出 ========== */
+      /* ========== CSV 导出（仅 H5/App 端，小程序端无文件系统已屏蔽） ========== */
       onExportCSV() {
         if (this.isMiniProgram) {
           return

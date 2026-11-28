@@ -1,9 +1,25 @@
+<!--
+ * ============================================================
+ * 页面：公告列表（公告管理）
+ * 路由：/announce/list（后端菜单表下发，侧边栏"公告管理 → 公告列表"）
+ * 职责：分页查询站内公告；支持按标题关键词、状态(草稿/已发布/已撤回)、类型筛选；
+ *       新增/编辑公告（抽屉表单），可"保存草稿"或"立即发布"；
+ *       列表行内支持发布、撤回、删除操作。
+ * 数据流：
+ *   GET  /admin/announce/page                 分页查询（含 keyword/status/type）
+ *   POST /admin/announce                      新增/编辑，body.action=1 立即发布 / =0 存草稿
+ *   PUT  /admin/announce/{id}/publish         单独发布
+ *   PUT  /admin/announce/{id}/withdraw        撤回（小程序端用户不再可见）
+ *   DELETE /admin/announce/{id}               删除（不可恢复）
+ *   按钮显隐受 v-hasPerm="'announce:publish'" 控制。
+ * ============================================================
+ -->
 <template>
   <div class="page-wrap">
     <el-page-header @back="$router.back()" :title="$route.meta.title || '公告列表'" class="glass-page-header" />
     <el-divider class="glass-divider" />
 
-    <!-- 搜索栏 -->
+    <!-- 搜索栏：标题模糊 + 状态 + 类型；新增公告按钮需 announce:publish 权限 -->
     <el-card shadow="never" class="search-bar glass-card">
       <el-form :inline="true" :model="query" @submit.prevent>
         <el-form-item label="关键词">
@@ -31,7 +47,7 @@
       </el-form>
     </el-card>
 
-    <!-- 表格 -->
+    <!-- 公告表格：状态机 0草稿/1已发布/2已撤回；操作列按当前状态显隐"发布/撤回" -->
     <el-card shadow="never" class="table-card glass-card glass-loading">
       <el-table v-loading="loading" :data="tableData" border stripe style="width:100%" class="glass-table" scrollbar-always-on>
         <el-table-column prop="id" label="ID" width="70" />
@@ -95,7 +111,7 @@
       </div>
     </el-card>
 
-    <!-- 新增/编辑抽屉 -->
+    <!-- 新增/编辑抽屉：底部两个提交按钮，分别对应 action=0 存草稿 / action=1 立即发布 -->
     <el-drawer v-model="drawerVisible" :title="form.id ? '编辑公告' : '新增公告'" size="45%" class="glass-dialog">
       <el-form :model="form" :rules="rules" ref="formRef" label-width="90px" class="form-box">
         <el-form-item label="标题" prop="title">
@@ -134,18 +150,23 @@
 import { reactive, ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search, Refresh, Plus } from '@element-plus/icons-vue'
+// 公告 CRUD + 发布/撤回接口（@/api/announce.js）
 import {
   getAnnouncePage, saveAnnounce, publishAnnounce, withdrawAnnounce, deleteAnnounce
 } from '@/api/announce'
 
+// 查询条件：keyword 标题模糊；status 0草稿/1已发布/2已撤回；type 1系统/2活动/3版本
 const query = reactive({ page: 1, size: 10, keyword: '', status: null, type: null })
 const loading = ref(false)
 const total = ref(0)
 const tableData = ref([])
 
+// ---------- 新增/编辑抽屉表单 ----------
 const drawerVisible = ref(false)
 const formRef = ref(null)
+// form.action 由抽屉底部两个按钮在提交时分别传入 0/1，不直接绑在表单上
 const form = reactive({ id: null, title: '', content: '', type: 1, action: 0 })
+// 置顶开关独立于 form，因为后端字段 priority=1 置顶，用 switch 切换更直观
 const prioritySwitch = ref(false)
 const rules = {
   title: [{ required: true, message: '请输入标题', trigger: 'blur' }],
@@ -154,6 +175,7 @@ const rules = {
 
 const formatTime = (t) => t ? new Date(t).toLocaleString('zh-CN', { hour12: false }) : ''
 
+/** 拉取公告分页：GET /admin/announce/page */
 async function fetchList() {
   loading.value = true
   try {
@@ -175,6 +197,7 @@ function handleReset() {
   fetchList()
 }
 
+/** 打开新增/编辑抽屉：有 row 回填并把 priority 转成 boolean 开关状态 */
 function openEdit(row) {
   if (row) {
     form.id = row.id
@@ -192,6 +215,10 @@ function openEdit(row) {
   drawerVisible.value = true
 }
 
+/**
+ * 提交保存：POST /admin/announce
+ * @param {number} action  0=存草稿，1=立即发布；与表单 id 配合决定后端走"新增草稿/发布/编辑草稿/编辑后发布"分支
+ */
 async function submitForm(action) {
   try {
     await formRef.value.validate()
@@ -212,6 +239,7 @@ async function submitForm(action) {
   fetchList()
 }
 
+/** 发布草稿：PUT /admin/announce/{id}/publish */
 async function handlePublish(id) {
   await ElMessageBox.confirm('确认发布此公告？', '提示', { type: 'warning' })
   await publishAnnounce(id)
@@ -219,6 +247,7 @@ async function handlePublish(id) {
   fetchList()
 }
 
+/** 撤回：PUT /admin/announce/{id}/withdraw，小程序端用户立即不可见 */
 async function handleWithdraw(id) {
   await ElMessageBox.confirm('确认撤回此公告？小程序端用户将不再可见。', '提示', { type: 'warning' })
   await withdrawAnnounce(id)
@@ -226,6 +255,7 @@ async function handleWithdraw(id) {
   fetchList()
 }
 
+/** 删除：DELETE /admin/announce/{id}，二次确认后重拉 */
 async function handleDelete(id) {
   await ElMessageBox.confirm('确认删除此公告？（不可恢复）', '危险操作', { type: 'error' })
   await deleteAnnounce(id)

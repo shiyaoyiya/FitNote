@@ -1,22 +1,37 @@
+<!--
+ * ============================================================
+ * 页面：年度总览（年度日历热力图，一屏一年，12 个月迷你日历）
+ * 路由：/subpkg-secondary/year/year
+ *       入口：首页"年度总览"卡片 navigateTo 进入
+ * 职责：按年展示训练热力图 —— 每个年份占满一屏，4 行 3 列排布 12 个
+ *       迷你月历；有训练的日期按当天模板颜色填色，今天蓝色高亮；
+ *       顶部显示该年总训练天数；点某月跳转回训练日首页定位到该月。
+ *       滚动带整屏吸附（类似分页效果），向下滑懒加载更早年份。
+ * 数据流：纯本地，不依赖后端 —— 颜色从 dayDataCacheStore 读
+ *        fitness_daydata_YYYY-MM-DD 训练日数据：优先当天自定义色，
+ *        其次模板色（模板未存色则查全局 fitness_templates，
+ *        有氧模板默认马尔斯绿 #01847f）；总训练天数 = 当年有颜色的格子数。
+ * ============================================================
+ -->
 <template>
   <view class="container year-container" :class="{ dark: daySettingsStore.isDarkMode, light: !daySettingsStore.isDarkMode }">
-    <!-- 外部垂直滚动容器 -->
+    <!-- 外部垂直滚动容器：scrollTop 由 snapTo 程序化控制实现整屏吸附 -->
     <scroll-view class="year-scroll-container" scroll-y="true" :scroll-with-animation="true"
       :scroll-top="scrollTop" @scrolltolower="onScrollToLower" @scroll="onScroll">
 
-      <!-- 年份列表 -->
+      <!-- 年份列表：每年一个 100vh 区块，懒加载逐年向下追加 -->
       <view v-for="yearData in yearList" :key="yearData.year" class="year-section">
-        <!-- 年份标题行 -->
+        <!-- 年份标题行：年份 + 该年累计训练天数 -->
         <view class="year-header">
           <text class="year-title">{{ yearData.year }} 年 · 共训练{{ yearData.totalDays }}天</text>
         </view>
 
-        <!-- 四行三列的 12 个月布局 -->
+        <!-- 四行三列的 12 个月布局（33% 宽换行） -->
         <view class="year-grid">
           <view v-for="monthObj in yearData.months" :key="monthObj.monthIndex" class="month-block"
             @click.stop="selectMonth(yearData.year, monthObj.monthIndex)">
 
-            <!-- 月份标签 -->
+            <!-- 月份标签：本月高亮为蓝色 -->
             <view class="month-label">
               <text class="month-text" :style="getMonthLabelStyle(yearData.year, monthObj.monthIndex)">
                 {{ monthObj.monthIndex + 1 }}月
@@ -34,29 +49,29 @@
               <text class="weekday-sm">六</text>
             </view>
 
-            <!-- 当月天数网格 -->
+            <!-- 当月天数网格：有训练则按模板色填背景，今天蓝色高亮 -->
             <view class="month-days-grid">
               <view v-for="date in monthObj.days" :key="date.key" class="day-cell-sm"
                 :style="!date.empty ? getCellStyle(date.full) : {}">
-                <!-- 1. 空格子还是照常 -->
+                <!-- 1. 空格子（月初前置/月末后置占位） -->
                 <template v-if="date.empty">
                 </template>
 
-                <!-- 2. 如果是 “今天”，文字直接白色 -->
+                <!-- 2. 今天：文字白色（背景由 getCellStyle 给色） -->
                 <template v-else-if="date.isToday">
                   <text class="day-text-sm" style="color: #FFFFFF;">
                     {{ date.day }}
                   </text>
                 </template>
 
-                <!-- 3. 如果非“今天” 且 有模板颜色，用模板色 + 对比色字体 -->
+                <!-- 3. 有训练颜色的日期：背景用模板色，文字用计算出的对比色（黑/白） -->
                 <template v-else-if="getTemplateColor(date.full)">
                   <text class="day-text-sm" :style="{ color: getContrastColor(getTemplateColor(date.full)) }">
                     {{ date.day }}
                   </text>
                 </template>
 
-                <!-- 4. 其他普通日期，深浅模式下文字继承默认 -->
+                <!-- 4. 普通无训练日期：文字继承默认色 -->
                 <template v-else>
                   <text class="day-text-sm">{{ date.day }}</text>
                 </template>
@@ -84,24 +99,25 @@
     data() {
       return {
         daySettingsStore: useDaySettingsStore(),
-        currentYear: new Date().getFullYear(),
-        yearList: [], // 存储多个年份的数据 [{ year, months }]
-        todayYear: new Date().getFullYear(),
+        currentYear: new Date().getFullYear(), // 起始加载年份（今年）
+        yearList: [], // 年份数据数组 [{ year, months, totalDays }]，按年降序
+        todayYear: new Date().getFullYear(),   // 今天所属年/月（用于高亮"今天"和本月标签）
         todayMonth: new Date().getMonth(),
         DAYDATA_PREFIX: 'fitness_daydata_',
-        templateColorCache: new Map(),
+        templateColorCache: new Map(), // 日期→模板色 缓存，避免逐格重复读 storage
         dayDataCacheStore: null,
-        earliestYear: null, // 最早有数据的年份
+        earliestYear: null, // 本地训练数据中最早的年份（懒加载下限）
         lastKnownDates: '', // 用于检测训练数据变化的标记
-        loadedYears: new Set(), // 已加载的年份
-        // 吸附效果相关
-        scrollTop: 0, // 程序控制的滚动位置（用于吸附）
-        isSnapping: false, // 吸附动画进行中锁定
-        snapTarget: null, // 吸附目标位置
-        sectionHeight: 0, // 一屏高度（px），与 .year-section 的 100vh 一致
-        snapTimer: null, // 吸附锁定时长兜底
+        loadedYears: new Set(), // 已加载进 yearList 的年份
+        // ===== 整屏吸附效果相关 =====
+        scrollTop: 0,   // 程序控制的滚动位置（用于 snapTo 吸附动画）
+        isSnapping: false, // 吸附动画进行中锁定，期间不响应新的吸附判定
+        snapTarget: null,  // 当前吸附目标 scrollTop
+        sectionHeight: 0,  // 一屏高度（px），与 .year-section 的 100vh 一致
+        snapTimer: null,   // 吸附锁定时长兜底
       };
     },
+    /** 页面加载：初始化 store 索引，从今年开始加载第一年数据 */
     onLoad(options) {
       console.log('年页面开始加载');
 
@@ -136,6 +152,7 @@
       });
     },
 
+    /** 从训练日页返回时：强制重建索引、清颜色缓存、重算当年列表，保证数据最新 */
     onShow() {
       // 重新加载索引（强制刷新，确保显示最新数据）
       if (this.dayDataCacheStore) {
@@ -160,11 +177,13 @@
       }
     },
 
+    /** 页面布局完成后：用实际 scroll-view 高度校准一屏高度，吸附边界才准 */
     onReady() {
       // 用实际 scroll-view 高度精确校准一屏高度，确保吸附边界准确
       this.measureSectionHeight();
     },
 
+    /** 离开页面：清理吸附定时器、释放数据，避免内存占用 */
     onUnload() {
       // 离开页面时清空缓存，确保下次进入时重新计算
       if (this.snapTimer) {
@@ -178,6 +197,7 @@
     },
 
     methods: {
+      /** 数据变化后重建：保留已加载年份集合，逐个重新算月份结构与训练天数 */
       // 重新构建年份列表（用于数据更新后刷新UI）
       rebuildYearList() {
         console.log('重建年份列表');
@@ -198,6 +218,10 @@
         this.yearList.sort((a, b) => b.year - a.year);
       },
 
+      /**
+       * 懒加载下一个更早的年份：从 currentYear 往前找第一个未加载的年份，
+       * 构建 12 个月结构 + 统计该年训练天数，追加到列表并按年降序排序。
+       */
       // 懒加载下一个年份
       loadNextYear(callback = null) {
         // 从当前年份往下加载，直到最早年份
@@ -240,6 +264,11 @@
         if (callback) callback();
       },
 
+      /**
+       * 构建某一年 12 个月的日历格子结构：
+       * 前置空格让 1 号对齐星期列 → 当月日期 → 后置补空格凑成 7 的倍数，
+       * 防止 flex 换行错位。
+       */
       // 【核心修正】构建月份结构，确保星期对齐
       buildBasicMonthStructure(year) {
         // 强制转成数字，防止字符串年份导致Date计算异常
@@ -294,6 +323,10 @@
         return arr;
       },
 
+      /**
+       * 点击某月：把选中的年月存到本地 storage，再 navigateTo 首页训练日页，
+       * 首页 onLoad 读这两个键定位到对应月份。
+       */
       // 选择月份
       selectMonth(year, month) {
         console.log('点击月份:', year, month);
@@ -314,6 +347,7 @@
         return `${year}-${month}-${day}`;
       },
 
+      /** 取某天绑定的模板名（休息日取第一个模板名，训练日取最后一个） */
       // 获取模板名称
       getTemplateName(fullDate) {
         // 使用store缓存获取数据
@@ -333,6 +367,13 @@
         return null;
       },
 
+      /**
+       * 取某天日历格子的背景色（带 Map 缓存）：
+       * 优先级 ① 当天自定义色（休息日/普通） → ② 当天绑定模板上存的色
+       *       → ③ 全局模板表 fitness_templates 里的色 → ④ 有氧默认马尔斯绿
+       *       → ⑤ 有模板但没色给浅蓝兜底。
+       * 返回空串表示当天无训练数据。
+       */
       // 获取模板颜色（带缓存）
       getTemplateColor(fullDate) {
         if (this.templateColorCache.has(fullDate)) {
@@ -385,6 +426,10 @@
         return color;
       },
 
+      /**
+       * 按背景色亮度自动选黑/白文字：用 YIQ 亮度公式
+       * (R*299+G*587+B*114)/1000 > 128 用深字，否则白字，保证可读。
+       */
       // 计算对比色
       getContrastColor(hex) {
         if (hex && typeof hex === 'object' && 'value' in hex) {
@@ -403,6 +448,10 @@
         const brightness = (r * 299 + g * 587 + b * 114) / 1000;
         return brightness > 128 ? '#333333' : '#FFFFFF';
       },
+      /**
+       * 统计某年训练总天数：遍历当年 365/366 天，
+       * getTemplateColor 返回非空（即有训练数据）的天数累加。
+       */
       // 计算指定年份的训练总天数（有颜色格子 = 有训练数据）
       countYearTrainingDays(year) {
         let total = 0;
@@ -421,6 +470,7 @@
         }
         return total;
       },
+      /** 日期格子背景：今天固定高亮（有色用色、无色默认蓝），其他日期有训练色则填色 */
       getCellStyle(fullDate) {
         const todayStr = this.formatDate(new Date());
         const color = this.getTemplateColor(fullDate);
@@ -439,6 +489,7 @@
         };
         return {};
       },
+      /** 本月的月份标签高亮为蓝色 */
       getMonthLabelStyle(year, monthIndex) {
         if (monthIndex === this.todayMonth && year === this.todayYear) {
           return {
@@ -458,6 +509,7 @@
         } catch (e) {}
       },
 
+      /** 按需预加载目标屏对应的年份（最多向前预取 60 屏防御死循环） */
       // 确保某一屏已加载（按需懒加载，最多加载到目标屏）
       ensureYearLoaded(targetIndex) {
         let guard = 0;
@@ -469,6 +521,10 @@
         }
       },
 
+      /**
+       * 吸附到目标 scrollTop：先确保目标屏已加载，限制在已加载范围内，
+       * 然后通过改 scrollTop 触发吸附动画，700ms 兜底解锁。
+       */
       // 吸附到指定位置（一次只移动一屏）
       snapTo(target) {
         const H = this.sectionHeight;
@@ -496,12 +552,17 @@
         });
       },
 
+      /** 滚动到底部：懒加载更早一个年份 */
       // 滚动到底部，加载下一年份
       onScrollToLower() {
         console.log('滚动到底部，加载更多年份');
         this.loadNextYear();
       },
 
+      /**
+       * 滚动吸附判定：离开当前屏超过 2/3 就吸附到下一屏；
+       * 离开不足 1/3 就吸附回当前屏；中间区间不吸附，让用户自由停。
+       */
       // 滚动事件（实现吸附）
       onScroll(e) {
         const H = this.sectionHeight;

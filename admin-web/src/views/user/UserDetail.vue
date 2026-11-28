@@ -1,5 +1,25 @@
+<!--
+ * ============================================================
+ * 页面：用户画像详情（UserDetail）
+ * 路由：/user/detail?id=xxx（隐藏路由，不在菜单中显示；
+ *       从"用户管理"列表点用户行跳转进入，权限 user:list）
+ * 职责：单个用户的 360° 档案页——
+ *       ① 基础资料（头像/登录方式/注册与活跃时间，可封禁/解封）；
+ *       ② 4 大核心指标卡 + 近30天累计容量趋势折线图 + 部位容量分布饼图；
+ *       ③ 底部 3 个 Tab 分页列表：该用户的备份历史 / 分享模板 / 反馈历史。
+ * 数据流：
+ *   GET /admin/user/{id}                 用户基础资料
+ *   GET /admin/user/{id}/training-stats  训练统计（趋势/部位分布/4指标）
+ *   GET /admin/user/{id}/share-templates 该用户分享的模板分页
+ *   GET /admin/backup/list?userId=xxx   该用户的备份分页
+ *   GET /admin/feedback/page?userId=xxx  该用户的反馈分页
+ *   PUT /admin/user/{id}/ban | /unban    封禁 / 解封
+ *   GET /admin/backup/{id}/download      下载备份（blob，必须带 token）
+ * ============================================================
+ -->
 <template>
   <div class="page-wrap">
+    <!-- 顶部返回栏：标题带用户昵称，右侧为账号状态标签 + 封禁/解封操作按钮 -->
     <el-page-header @back="$router.push('/user')" :content="'用户画像详情 · ' + (user?.nickname || user?.username || '#' + userId)" class="glass-page-header">
       <template #extra>
         <el-tag v-if="user?.status === 1" type="success" class="glass-tag">状态：正常</el-tag>
@@ -223,12 +243,22 @@ import {
 } from '@/api/user'
 import { getBackupList, downloadBackup } from '@/api/backup'
 import { getFeedbackPage } from '@/api/feedback'
+// 接口汇总（api/user.js、api/backup.js、api/feedback.js 封装，baseURL 由 utils/request 拼接）：
+//   GET  /admin/user/{id}                 用户基础资料
+//   GET  /admin/user/{id}/training-stats  训练统计（30天容量趋势 dailyTrend + 部位分布 bodyPartDist + 4 项总量）
+//   GET  /admin/user/{id}/share-templates 该用户分享的模板分页（含审核状态/拒绝原因）
+//   PUT  /admin/user/{id}/ban  | /unban   封禁 / 解封用户（切换 status 0/1）
+//   GET  /admin/backup/list?userId=xxx    该用户的备份分页
+//   GET  /admin/feedback/page?userId=xxx  该用户提交的反馈分页
+//   GET  /admin/backup/{id}/download      下载备份原始 JSON（blob 流）
 
 const route = useRoute()
+// 用户 id 来自路由 query（/user/detail?id=123），转数字避免 '001' 之类字符串干扰
 const userId = computed(() => Number(route.query.id) || 0)
 
 // =================== 基础资料 ===================
-const user = ref(null)
+const user = ref(null)               // getUserDetail 返回的用户档案对象
+// 各区块独立 loading，互不影响：基础资料 / 统计图 / 备份Tab / 分享Tab / 反馈Tab / 封禁按钮
 const loading = reactive({
   profile: false,
   stats: false,
@@ -238,6 +268,7 @@ const loading = reactive({
   ban: false,
 })
 
+/** 头像地址兜底拼接：外链/base64/静态资源直接用；/avatars 与 /api 同源时去掉 base 里的 /api 段再拼 */
 function resolveAvatar(url) {
   if (!url) return ''
   // 完整外链 / 协议相对 / base64 直接使用
@@ -257,6 +288,7 @@ function resolveAvatar(url) {
   return base + '/' + url
 }
 
+/** 拉取用户基础资料：GET /admin/user/{id} */
 async function loadProfile() {
   if (!userId.value) return
   loading.profile = true
@@ -267,6 +299,7 @@ async function loadProfile() {
   }
 }
 
+/** 封禁用户：PUT /admin/user/{id}/ban；成功后本地把 status 改为 0（封禁），避免再请求一次列表 */
 async function handleBan() {
   try {
     await ElMessageBox.confirm(`确定封禁用户「${user.value?.nickname || user.value?.username || userId.value}」吗？`, '提示', { type: 'warning' })
@@ -275,12 +308,14 @@ async function handleBan() {
     ElMessage.success('已封禁')
     user.value.status = 0
   } catch (e) {
+    // 取消确认框则静默返回
     if (e === 'cancel' || e?.toString?.().includes('cancel')) return
   } finally {
     loading.ban = false
   }
 }
 
+/** 解封用户：PUT /admin/user/{id}/unban；成功后本地把 status 改为 1（正常） */
 async function handleUnban() {
   try {
     await ElMessageBox.confirm(`确定解封用户「${user.value?.nickname || user.value?.username || userId.value}」吗？`, '提示', { type: 'warning' })
@@ -296,11 +331,16 @@ async function handleUnban() {
 }
 
 // =================== 训练统计（4 大指标 + 折线 + 饼） ===================
+// 来自 GET /admin/user/{id}/training-stats：
+//   dailyTrend   近30天 [{date, volumeKg}] 累计容量趋势
+//   bodyPartDist 最新备份解析出的各部位 [{name, valueKg}] 容量分布
+//   其余为用户备份里汇总出的总量
 const stats = ref({
   dailyTrend: [], bodyPartDist: [], backupCount: 0,
   totalTrainDays: 0, totalVolumeKg: 0, totalTemplates: 0, totalActions: 0,
 })
 
+/** 顶部 4 个指标卡的数据源：把 stats 数值格式化成展示文案 + 配图标/渐变色 */
 const coreStatCards = computed(() => [
   {
     key: 'days', label: '累计训练天数',
@@ -324,11 +364,13 @@ const coreStatCards = computed(() => [
   },
 ])
 
+/** 拉取训练统计：GET /admin/user/{id}/training-stats；拉到后等 DOM 更新再渲染两张 ECharts */
 async function loadStats() {
   if (!userId.value) return
   loading.stats = true
   try {
     const s = await getUserTrainingStats(userId.value) || {}
+    // 数组字段做防御性归一，防止后端某字段缺失导致 .map 报错
     stats.value = {
       dailyTrend: Array.isArray(s.dailyTrend) ? s.dailyTrend : [],
       bodyPartDist: Array.isArray(s.bodyPartDist) ? s.bodyPartDist : [],
@@ -350,6 +392,7 @@ async function loadStats() {
 const lineRef = ref(null)
 let lineChart = null
 
+/** 渲染"近30天累计容量趋势"折线图；数据不足30天时补零基线，保证 x 轴稳定 */
 function renderLineChart() {
   if (!lineRef.value) return
   if (!lineChart) lineChart = echarts.init(lineRef.value)
@@ -405,6 +448,7 @@ function renderLineChart() {
 const pieRef = ref(null)
 let pieChart = null
 
+/** 渲染"部位容量分布"环形图：数据来自 bodyPartDist，空数据时占位"暂无数据" */
 function renderPieChart() {
   if (!pieRef.value) return
   if (!pieChart) pieChart = echarts.init(pieRef.value)
@@ -441,16 +485,18 @@ function renderPieChart() {
   })
 }
 
+/** 窗口尺寸变化时同步两张图表大小，包 try 防止实例未初始化时报错 */
 function handleResize() {
   try { lineChart && lineChart.resize() } catch (_) {}
   try { pieChart && pieChart.resize() } catch (_) {}
 }
 
-// =================== 备份列表 ===================
+// =================== 备份列表（"备份历史"Tab） ===================
 const backupList = ref([])
 const backupTotal = ref(0)
 const backupQuery = reactive({ page: 1, size: 5, userId: 0 })
 
+/** 拉取该用户的备份分页：GET /admin/backup/list?userId=当前用户 */
 async function fetchBackups() {
   if (!userId.value) return
   loading.backup = true
@@ -489,11 +535,12 @@ function downloadBlob(blob, filename) {
   window.URL.revokeObjectURL(url)
 }
 
-// =================== 分享模板 ===================
+// =================== 分享模板（"分享模板"Tab） ===================
 const shareList = ref([])
 const shareTotal = ref(0)
 const shareQuery = reactive({ page: 1, size: 5 })
 
+/** 拉取该用户分享到模板广场的模板分页：GET /admin/user/{id}/share-templates */
 async function fetchShare() {
   if (!userId.value) return
   loading.share = true
@@ -506,6 +553,7 @@ async function fetchShare() {
   }
 }
 
+/** 模板审核状态文案：0待审核 1已发布 2已拒绝 3已下架（与模板广场审核页口径一致） */
 function shareStatusText(s) {
   if (s === 0) return '待审核'
   if (s === 1) return '已发布'
@@ -513,6 +561,7 @@ function shareStatusText(s) {
   if (s === 3) return '已下架'
   return '未知'
 }
+/** 模板审核状态 -> el-tag 主题色 */
 function shareStatusTag(s) {
   if (s === 0) return 'warning'
   if (s === 1) return 'success'
@@ -521,11 +570,12 @@ function shareStatusTag(s) {
   return 'info'
 }
 
-// =================== 反馈历史 ===================
+// =================== 反馈历史（"反馈历史"Tab） ===================
 const feedbackList = ref([])
 const feedbackTotal = ref(0)
 const feedbackQuery = reactive({ page: 1, size: 5, userId: 0 })
 
+/** 拉取该用户提交的反馈分页：GET /admin/feedback/page?userId=当前用户 */
 async function fetchFeedback() {
   if (!userId.value) return
   loading.feedback = true
@@ -538,6 +588,7 @@ async function fetchFeedback() {
   }
 }
 
+/** 反馈分类文案：1功能建议 2Bug反馈 3数据问题 4其他 */
 function fbCategoryText(c) {
   if (c === 1) return '功能建议'
   if (c === 2) return 'Bug反馈'
@@ -545,6 +596,7 @@ function fbCategoryText(c) {
   if (c === 4) return '其他'
   return '-'
 }
+/** 反馈处理状态文案：0待处理 1处理中 2已解决 3已拒绝 */
 function fbStatusText(s) {
   if (s === 0) return '待处理'
   if (s === 1) return '处理中'
@@ -552,6 +604,7 @@ function fbStatusText(s) {
   if (s === 3) return '已拒绝'
   return '-'
 }
+/** 反馈状态 -> el-tag 主题色 */
 function fbStatusTag(s) {
   if (s === 0) return 'warning'
   if (s === 1) return 'primary'
@@ -561,14 +614,17 @@ function fbStatusTag(s) {
 }
 
 // =================== 辅助 ===================
-const activeTab = ref('backup')
+const activeTab = ref('backup')   // 默认落在"备份历史"Tab
+/** Tab 切换懒加载：切到某个 Tab 且该列表为空时才首次拉取，避免一进页面并发三个分页请求 */
 function handleTabChange(name) {
   if (name === 'backup' && !backupList.value.length) fetchBackups()
   if (name === 'share' && !shareList.value.length) fetchShare()
   if (name === 'feedback' && !feedbackList.value.length) fetchFeedback()
+  // Tab 切换后卡片宽度变化，图表需要 resize 一次
   nextTick(() => handleResize())
 }
 
+/** 时间字符串截取到分钟展示 */
 function formatTime(t) {
   if (!t) return '-'
   const s = String(t).replace('T', ' ')
@@ -576,6 +632,7 @@ function formatTime(t) {
   return s
 }
 
+// 内联渲染函数式小组件：把 el-pagination 包一层右对齐 div（三处 Tab 分页共用）
 const PagerWrap = {
   name: 'PagerWrap',
   setup(_, { slots }) {
@@ -588,6 +645,7 @@ const PagerWrap = {
 import { h } from 'vue'
 
 // =================== 生命周期 ===================
+/** 页面挂载：校验 id 后并行拉基础资料 + 训练统计，再拉备份Tab；注册窗口 resize */
 onMounted(async () => {
   if (!userId.value) {
     ElMessage.warning('缺少用户 id 参数')
@@ -598,6 +656,7 @@ onMounted(async () => {
   window.addEventListener('resize', handleResize)
 })
 
+/** 页面卸载：移除 resize 监听并销毁 ECharts 实例，防内存泄漏 */
 onUnmounted(() => {
   window.removeEventListener('resize', handleResize)
   try { lineChart && lineChart.dispose() } catch (_) {}

@@ -1,8 +1,23 @@
+<!--
+ * ============================================================
+ * 页面：我的通知（站内通知列表 + 详情弹窗 + 未读管理）
+ * 路由：/subpkg-secondary/notification/notification
+ *       入口："我的"页通知入口 navigateTo 进入
+ * 职责：分页拉取当前用户的站内通知（模板驳回/数据下载/反馈回复/系统公告等）；
+ *       未读红点标识，点击单条即标记已读并弹出详情；支持"全部已读"。
+ * 数据流：全部走本地 Spring Boot 后端（不走微信云开发）——
+ *        GET /api/notification/list         通知分页列表（需登录）；
+ *        PUT /api/notification/{id}/read    标记单条已读；
+ *        PUT /api/notification/read-all      全部标记已读；
+ *        GET /api/notification/unread-count  当前未读数。
+ *        未登录时 toast 提示并 navigateBack 返回。
+ * ============================================================
+ -->
 <template>
   <scroll-view class="container"
     :class="{ dark: daySettingsStore.isDarkMode, light: !daySettingsStore.isDarkMode, 'liquid-glass': daySettingsStore.liquidGlassEnabled }"
     scroll-y="true">
-    <!-- 顶部操作栏 -->
+    <!-- 顶部操作栏：未读/总数统计 + 全部已读按钮 -->
     <view class="top-bar" v-if="!loading && notifications.length > 0">
       <text class="unread-count">未读 {{ unreadCount }} 条 / 共 {{ total }} 条</text>
       <text v-if="unreadCount > 0" class="mark-all-btn" @click="markAllRead">全部已读</text>
@@ -94,18 +109,22 @@
     data() {
       return {
         daySettingsStore: useDaySettingsStore(),
-        notifications: [],
-        total: 0,
-        unreadCount: 0,
+        notifications: [], // 已加载的通知列表（分页累加）
+        total: 0,          // 后端返回的通知总数
+        unreadCount: 0,    // 未读条数（由 unread-count 接口单独统计）
         page: 1,
-        size: 20,
+        size: 20,         // 每页 20 条
         hasMore: true,
         loading: false,
         loadingMore: false,
         errorMsg: '',
-        activeDetail: null,
+        activeDetail: null, // 当前打开的详情弹窗对象
       }
     },
+    /**
+     * 页面加载：先校验登录态，未登录 toast 后返回；
+     * 已登录则拉第一页通知。
+     */
     onLoad() {
       this.daySettingsStore.load()
       if (!isLoggedIn()) {
@@ -114,6 +133,7 @@
           icon: 'none'
         })
         setTimeout(() => uni.navigateBack({
+          // navigateBack 失败（如从 tabBar 直接进入）则兜底跳首页
           fail: () => uni.switchTab({
             url: '/pages/index/index'
           })
@@ -122,11 +142,13 @@
       }
       this.reload()
     },
+    /** 每次显示：刷新未读数（从其他页返回时红点数字保持最新） */
     onShow() {
       // 每次显示页面刷新未读数
       this.refreshUnreadCount()
     },
     methods: {
+      /** 重置到第一页并重新加载 */
       async reload() {
         this.page = 1
         this.notifications = []
@@ -141,6 +163,7 @@
           this.loading = false
         }
       },
+      /** 点击"加载更多"：拉取下一页 */
       async loadMore() {
         if (this.loadingMore || !this.hasMore) return
         this.loadingMore = true
@@ -155,6 +178,11 @@
           this.loadingMore = false
         }
       },
+      /**
+       * 拉取一页通知：
+       * GET /api/notification/list —— 分页查询（isRead=null 取全部）；
+       * 首页覆盖列表，后续页追加；判断 hasMore 并自增页码。
+       */
       async fetchPage() {
         const res = await listMyNotifications({
           page: this.page,
@@ -172,6 +200,7 @@
         if (list.length > 0) this.page += 1
         await this.refreshUnreadCount()
       },
+      /** GET /api/notification/unread-count —— 刷新顶部未读数（失败静默忽略） */
       async refreshUnreadCount() {
         try {
           this.unreadCount = await getUnreadNotificationCount()
@@ -179,6 +208,10 @@
           // ignore
         }
       },
+      /**
+       * 点击通知：若未读则 PUT /api/notification/{id}/read 标记已读，
+       * 本地把 isRead 置 1、未读数 -1，再弹出详情弹窗。
+       */
       async openItem(item) {
         if (item.isRead === 0) {
           // 标记已读
@@ -199,6 +232,7 @@
       closeDetail() {
         this.activeDetail = null
       },
+      /** PUT /api/notification/read-all —— 一键全部已读，本地同步刷新列表与未读数 */
       async markAllRead() {
         try {
           await markAllNotificationsRead()
@@ -217,6 +251,7 @@
           })
         }
       },
+      /** 通知类型 → 图标：1警告⚠️ / 2下载⬇️ / 3回复💬 / 4公告📢 */
       typeIcon(type) {
         switch (type) {
           case 1:
@@ -231,6 +266,7 @@
             return '🔔'
         }
       },
+      /** 日期格式化：后端 LocalDateTime "2026-09-01T10:00:00" → 取前 16 位 "2026-09-01 10:00" */
       formatDate(t) {
         if (!t) return '-'
         const s = String(t).replace('T', ' ')

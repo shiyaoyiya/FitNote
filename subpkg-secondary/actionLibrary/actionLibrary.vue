@@ -1,7 +1,22 @@
+<!--
+ * ============================================================
+ * 页面：动作库（按身体部位/子部位浏览与维护动作）
+ * 路由：/subpkg-secondary/actionLibrary/actionLibrary
+ *       入口：训练记录页/模板选择等处 navigateTo 进入
+ * 职责：按部位 Tab + 子部位分组展示全部动作；支持动作搜索、新建/编辑/
+ *       删除动作（侧滑删除）、单侧/自重模式标记、按名称智能推荐部位；
+ *       并可在此弹窗内维护身体部位分类与子分类。
+ * 数据流：动作与分类全部来自本地 Pinia store —— useActionStore()
+ *        （底层读写本地 storage 键 fitness_actions / fitness_categories），
+ *        created/onShow 时 store.load() 拉取；页面本身不直接调后端接口。
+ *        动作历史入口跳 actionHistory 页；折叠态存本地键 actionCategoryCollapsed。
+ * ============================================================
+ -->
 <template>
   <view class="container"
     :class="{ dark: daySettingsStore.isDarkMode, light: !daySettingsStore.isDarkMode, 'liquid-glass': daySettingsStore.liquidGlassEnabled }"
     @touchstart="onPageTouchStart" @touchmove="onPageTouchMove" @touchend="onPageTouchEnd">
+    <!-- 顶部搜索栏：按动作名模糊搜索，右侧齿轮按钮打开分类管理弹窗 -->
     <view class="search-bar">
       <view class="search-inner glass-base">
         <text class="search-icon">🔍</text>
@@ -13,6 +28,7 @@
       </view>
     </view>
 
+    <!-- 部位 Tab 栏：「全部」+ 自定义部位，蓝色高亮块随手势/点击跟手迁移 -->
     <view class="category-tabs" :class="{ 'no-transition': swipeNoTransition }" :style="categoryTabsStyle">
       <view class="category-highlight" :style="categoryHighlightStyle"></view>
       <view class="category-scroll" @touchmove.stop>
@@ -24,6 +40,7 @@
       </view>
     </view>
 
+    <!-- 动作列表：按部位分组 → 子部位分组 → 动作卡片；左滑卡片露出删除按钮 -->
     <scroll-view class="action-list" scroll-y="true" show-scrollbar="false">
       <view class="action-list-content" :class="contentAnimClass" :key="activeCategory + '__' + searchQuery">
         <view v-if="hasResults">
@@ -74,6 +91,7 @@
           </view>
         </view>
 
+        <!-- 空态：搜索无结果时支持一键按搜索词快速新建动作 -->
         <view v-else class="empty-state">
           <view class="empty-icon">💪</view>
           <text class="empty-text" v-if="searchQuery">未找到包含"{{ searchQuery }}"的动作</text>
@@ -89,6 +107,7 @@
       </view>
     </scroll-view>
 
+    <!-- 底部固定栏：新建动作主按钮 -->
     <view class="bottom-bar" :style="bottomBarStyle">
       <view class="btn-add-action glass-panel" @click="openAddPopup">
         <text class="btn-add-icon">+</text>
@@ -96,6 +115,7 @@
       </view>
     </view>
 
+    <!-- 新建/编辑动作弹窗：名称、多选部位、单侧与自重开关、选中部位的细分部位选择；新增时按名称自动推荐部位 -->
     <view v-if="showAddPopup" class="popup-overlay" @click.self="closeAddPopup">
       <view class="overlay-bg" @click="closeAddPopup"></view>
       <view class="popup-panel slide-up" @click.stop>
@@ -165,6 +185,7 @@
       </view>
     </view>
 
+    <!-- 分类管理弹窗：部位重命名/删除（删除时其下动作可迁移到其他部位）、子分类增删改 -->
     <view v-if="showCategoryManager" class="popup-overlay" @click.self="closeCategoryManager">
       <view class="overlay-bg" @click="closeCategoryManager"></view>
       <view class="popup-panel slide-up" @click.stop>
@@ -225,23 +246,26 @@
   export default {
     data() {
       return {
-        searchQuery: '',
-        activeCategory: 'all',
-        collapsedCategories: this.getSavedCollapsedState(),
+        // —— 列表筛选与展示态 ——
+        searchQuery: '',            // 搜索关键词（按动作名模糊匹配）
+        activeCategory: 'all',      // 当前选中部位 Tab，'all' 表示全部
+        collapsedCategories: this.getSavedCollapsedState(), // 「全部」视图下被折叠的部位分组
+        // —— 新建/编辑动作弹窗态 ——
         showAddPopup: false,
-        isEditing: false,
+        isEditing: false,           // true=编辑已有动作，false=新建
         editingActionId: null,
         formName: '',
-        formCategories: [],
-        formSubcategories: {},
-        slideOffset: {},
+        formCategories: [],         // 表单选中的部位 id 列表（可多选）
+        formSubcategories: {},      // 表单中每个部位下选中的子部位 { catId: [subId] }
+        formIsUnilateral: false,    // 单侧动作：训练记录页容量自动×2
+        formBodyweightMode: false,  // 自重模式：可记录辅助/负重重量
+        // —— 单张动作卡片的侧滑删除手势 ——
+        slideOffset: {},            // 每张卡片的横向位移 { actId: px }
         startX: 0,
         startY: 0,
         startTime: 0,
         isClick: false,
-        formIsUnilateral: false,
-        formBodyweightMode: false,
-        // 侧滑手势
+        // —— 整页左右滑动切换部位 Tab 的手势 ——
         swipeStartX: 0,
         swipeStartY: 0,
         swipeStartTime: 0,
@@ -249,10 +273,11 @@
         swipeViewWidth: 0,
         swipeIsTracking: false,
         swipeNoTransition: false,
-        tabRects: [],
+        tabRects: [],               // 每个部位 Tab 的实测 left/width（用于高亮块跟手）
         tabRectsMeasured: false,
-        tabRepaint: false,
-        contentAnimClass: '',
+        tabRepaint: false,          // 首帧后置 true，触发 translateZ 重绘规避 backdrop-filter 不绘制
+        contentAnimClass: '',       // 切换部位时的进出场动效类名
+        // —— 分类管理弹窗态 ——
         showCategoryManager: false,
         newCategoryName: '',
         newSubNames: {},
@@ -261,6 +286,7 @@
     },
 
     computed: {
+      // Tab 栏数据源：固定「全部」+ store 中的自定义部位
       allCategories() {
         return [{
             id: 'all',
@@ -272,6 +298,7 @@
       categoryOptions() {
         return this.actStore.categories
       },
+      // 按已输入动作名智能匹配部位（基于内置名称关键词表），用于新增时推荐部位
       detectedCategory() {
         if (this.isEditing || !this.formName.trim()) return null
         return this.actStore.detectCategoryByName(this.formName.trim())
@@ -281,6 +308,7 @@
         const cat = this.actStore.categories.find(c => c.id === this.detectedCategory)
         return cat ? cat.name : '腹部'
       },
+      // 第一层过滤：先按部位 Tab、再按搜索词筛选出动作列表
       filteredActions() {
         let list = this.actStore.actions
         if (this.activeCategory !== 'all') {
@@ -292,6 +320,8 @@
         }
         return list
       },
+      // 第二层分组：把过滤后的动作按「部位 → 子部位」两级聚合；
+      // 未指定子部位的动作归入「通用」组，并按子部位定义顺序排序
       groupedActions() {
         const groups = []
         const catMap = {}
@@ -365,6 +395,7 @@
         })
         return groups
       },
+      // 每个部位 Tab 上的动作计数（一个动作属多部位则各部位都计数）
       categoryCounts() {
         const counts = {
           all: 0
@@ -413,6 +444,7 @@
           opacity: 1,
         }
       },
+      // 弹窗确认按钮可点条件：名称非空 且 至少选了一个部位
       canConfirm() {
         return this.formName.trim().length > 0 && this.formCategories.length > 0
       },
@@ -425,6 +457,7 @@
       },
     },
 
+    // 实例创建：注入动作 store 与主题设置 store，并从本地 storage 加载动作/分类数据
     created() {
       this.actStore = useActionStore()
       this.daySettingsStore = useDaySettingsStore()
@@ -432,6 +465,7 @@
       this.daySettingsStore.load()
     },
 
+    // 每次页面显示时：二次进入要重新 load（别处可能改过动作），并恢复折叠态、重测 Tab 位置
     onShow() {
       // 首次进入已在 created 中完成加载，避免首帧前重复替换 store 数据
       if (this._hasShown) {
@@ -442,6 +476,7 @@
       this.measureTabRects();
     },
 
+    // 页面首帧渲染完成后：重测 Tab 位置，并延时触发一次重绘
     onReady() {
       this.measureTabRects();
       // 首帧渲染完成后强制触发一次重绘，规避微信小程序 backdrop-filter 首帧不绘制
@@ -451,7 +486,8 @@
     },
 
     methods: {
-      // ============ 侧滑手势 ============
+      // ============ 侧滑手势（整页左右滑切换部位 Tab） ============
+      // 用 selectorQuery 实测每个 Tab 的 left/width，供高亮块与跟手动画使用
       measureTabRects() {
         this.$nextTick(() => {
           const query = uni.createSelectorQuery().in(this)
@@ -471,6 +507,7 @@
         })
       },
 
+      // 记录横滑起点坐标，并测量列表可视宽度（用于位移阈值换算）
       onPageTouchStart(e) {
         if (this.showAddPopup) return
         if (e.touches.length !== 1) return
@@ -486,6 +523,7 @@
         }).exec()
       },
 
+      // 移动中：仅当横向位移明显大于纵向时才判定为横滑，更新跟手位移 swipeDeltaX
       onPageTouchMove(e) {
         if (!this.swipeIsTracking || e.touches.length !== 1) return
         const dx = e.touches[0].pageX - this.swipeStartX
@@ -497,6 +535,7 @@
         if (e.cancelable) e.preventDefault()
       },
 
+      // 松手：位移达阈值（视图宽15%）或速度够快即切换到上/下一个部位 Tab，并振动反馈
       onPageTouchEnd() {
         if (!this.swipeIsTracking) return
         this.swipeIsTracking = false
@@ -530,6 +569,7 @@
         setTimeout(() => { this.contentAnimClass = '' }, 360)
       },
 
+      // 点击部位 Tab 切换：按新旧 Tab 下标方向决定内容进场方向
       onTabClick(catId) {
         if (this.activeCategory === catId) return
         uni.vibrateShort()
@@ -552,6 +592,7 @@
       isCollapsed(categoryId) {
         return this.collapsedCategories.includes(categoryId)
       },
+      // 从本地 storage 读取部位分组折叠状态（键 actionCategoryCollapsed）
       getSavedCollapsedState() {
         try {
           const saved = uni.getStorageSync('actionCategoryCollapsed');
@@ -568,6 +609,7 @@
           console.error('保存折叠状态失败:', e);
         }
       },
+      // 切换某部位分组的折叠/展开，并持久化到本地
       toggleCollapse(categoryId) {
         const idx = this.collapsedCategories.indexOf(categoryId);
         if (idx === -1) {
@@ -578,6 +620,7 @@
         this.saveCollapsedState();
       },
 
+      // 输入搜索词时强制回到「全部」视图，避免只在当前部位里搜
       onSearchInput() {
         this.activeCategory = 'all'
       },
@@ -619,6 +662,7 @@
         }
       },
 
+      // 打开新建弹窗：自动带入搜索词作为名称、并用名称智能推荐部位
       openAddPopup() {
         this.isEditing = false
         this.editingActionId = null
@@ -642,6 +686,7 @@
         this.showAddPopup = true
       },
 
+      // 打开编辑弹窗：把动作现有字段深拷贝进表单（子部位需深拷贝避免直接改原对象）
       openEditPopup(act) {
         this.isEditing = true
         this.editingActionId = act.id
@@ -663,6 +708,7 @@
         this.formBodyweightMode = false
       },
 
+      // 弹窗确认：校验名称/部位；编辑走 updateAction，新增先 addAction 再补写子部位
       confirmAction() {
         const name = this.formName.trim()
         if (!name) {
@@ -721,6 +767,7 @@
         this.closeAddPopup()
       },
 
+      // 空态一键添加：按搜索词直接新建动作，部位用名称智能匹配结果
       quickAddFromSearch() {
         const name = this.searchQuery.trim()
         if (!name) return
@@ -741,6 +788,7 @@
         this.searchQuery = ''
       },
 
+      // —— 单张动作卡片：左滑露出删除按钮 ——
       onTouchStart(e, actId) {
         this.startX = e.touches[0].pageX
         this.startY = e.touches[0].pageY
@@ -749,6 +797,7 @@
         this.$set(this.slideOffset, actId, this.slideOffset[actId] || 0)
       },
 
+      // 横向位移跟随手指，最大露出 100px 的删除区；纵向滑动则复位
       onTouchMove(e, actId) {
         const currentX = e.touches[0].pageX
         const currentY = e.touches[0].pageY
@@ -775,6 +824,7 @@
         }
       },
 
+      // 松手：位移超过 -50px 则吸附到 -80px 展开删除区，否则回弹归位
       onTouchEnd(e, actId) {
         const touchDuration = Date.now() - this.startTime
 
@@ -789,12 +839,14 @@
         this.startTime = 0
       },
 
+      // 跳转动作历史页：带动作名参数
       goToHistory(act) {
         uni.navigateTo({
           url: `/subpkg-secondary/actionHistory/actionHistory?action=${encodeURIComponent(act.name)}`
         })
       },
 
+      // 删除动作：二次确认弹窗，确认后调 store 移除并复位卡片位移
       handleDelete(act) {
         uni.vibrateShort({
           type: 'light'
@@ -814,6 +866,7 @@
         })
       },
 
+      // 打开分类管理弹窗：为每个部位初始化子分类输入框
       openCategoryManager() {
         this.showCategoryManager = true
         this.newCategoryName = ''
@@ -836,6 +889,7 @@
         this.$set(this.newSubNames, catId, e.detail.value)
       },
 
+      // 新增部位分类：重名则失败提示
       handleAddCategory() {
         const name = this.newCategoryName.trim()
         if (!name) {
@@ -861,6 +915,7 @@
         this.measureTabRects()
       },
 
+      // 删除部位：空分类直接删；有动作时弹出动作表让用户选择迁移到哪个部位（或不迁移直接删）
       confirmDeleteCategory(cat) {
         const count = this.categoryCounts[cat.id] || 0
         if (count === 0) {

@@ -1,8 +1,22 @@
+<!--
+ * ============================================================
+ * 页面：反馈与建议（提交反馈表单 + 我的反馈进度列表）
+ * 路由：/subpkg-secondary/feedback/feedback
+ *       入口："我的"页反馈入口 navigateTo 进入
+ * 职责：未登录时引导去登录；登录后分两个 Tab ——
+ *       ① 提交反馈：选分类(建议/Bug/数据/其他) + 标题 + 详细描述；
+ *       ② 我的反馈：分页查看自己提交过的反馈及官方处理状态/回复。
+ * 数据流：全部走本地 Spring Boot 后端（不走微信云开发）——
+ *        POST /api/feedback/submit 提交反馈（需登录）；
+ *        GET  /api/feedback/mine  我的反馈分页列表（需登录）。
+ *        登录态判断用 utils/serverBackup.js 的 isLoggedIn()。
+ * ============================================================
+ -->
 <template>
   <scroll-view class="container"
     :class="{ dark: daySettingsStore.isDarkMode, light: !daySettingsStore.isDarkMode, 'liquid-glass': daySettingsStore.liquidGlassEnabled }"
     @touchstart="onSwipeTouchStart" @touchmove="onSwipeTouchMove" @touchend="onSwipeTouchEnd">
-    <!-- 未登录引导 -->
+    <!-- 未登录引导：未登录时整页只显示登录引导卡片 -->
     <view v-if="!isLoggedIn" class="login-guide card glass-card">
       <text class="guide-icon">💬</text>
       <text class="guide-title">登录后即可提交反馈与查看处理进度</text>
@@ -123,12 +137,12 @@
   import swipeTabMixin from '../mixins/swipeTabMixin.js'
 
   export default {
-    mixins: [swipeTabMixin],
+    mixins: [swipeTabMixin], // 混入：Tab 左右滑动手势 + 高亮指示条
     data() {
       return {
         daySettingsStore: useDaySettingsStore(),
-        isLoggedIn: isLoggedIn(),
-        activeTab: 'submit',
+        isLoggedIn: isLoggedIn(), // 登录态：进入页时读一次，onShow 时刷新
+        activeTab: 'submit',     // 当前 Tab：submit=提交反馈 / mine=我的反馈
         tabs: [{
             label: '提交反馈',
             value: 'submit'
@@ -138,6 +152,7 @@
             value: 'mine'
           },
         ],
+        // 反馈分类：value 即提交给后端的 category 字段
         categories: [{
             label: '产品建议',
             value: 1
@@ -156,12 +171,12 @@
           },
         ],
         form: {
-          category: 1,
+          category: 1,  // 默认产品建议
           title: '',
           content: '',
         },
-        submitting: false,
-        // 我的反馈列表
+        submitting: false, // 提交按钮 loading，防重复点击
+        // 我的反馈列表分页
         myFeedback: [],
         page: 1,
         size: 10,
@@ -170,9 +185,10 @@
         loadingMore: false,
         hasMore: true,
         errorMsg: '',
-        expandedId: null,
+        expandedId: null, // 当前展开详情的反馈 id（手风琴，同时只展开一条）
       }
     },
+    /** 每次显示：刷新登录态；若切到"我的反馈"且列表为空则拉取；重测 Tab 指示条 */
     onShow() {
       this.isLoggedIn = isLoggedIn()
       if (this.isLoggedIn && this.activeTab === 'mine' && this.myFeedback.length === 0) {
@@ -184,14 +200,17 @@
       this.swipeMeasureTabRects()
     },
     computed: {
+      /** 当前 Tab 下标：高亮指示条定位 */
       swipeCurrentIndex() {
         return this.tabs.findIndex(t => t.value === this.activeTab)
       },
+      /** 提交按钮是否可用：标题非空 且 描述不少于 10 个字 */
       canSubmit() {
         return this.form.title.trim().length > 0 && this.form.content.trim().length >= 10
       },
     },
     methods: {
+      /** Tab 切换：切到"我的反馈"时若列表为空则首次拉取 */
       onSwipeTabChange(nextIdx) {
         const tab = this.tabs[nextIdx]
         this.activeTab = tab.value
@@ -199,12 +218,14 @@
           this.fetchMine(true)
         }
       },
+      /** 未登录 → 跳转登录页 */
       goToLogin() {
         uni.navigateTo({
           url: '/pages/login/login'
         })
       },
       // ---------- 提交反馈 ----------
+      /** 前端校验：分类/标题必填，描述不少于 10 字（与后端校验双保险） */
       validateForm() {
         if (!this.form.category) {
           uni.showToast({
@@ -229,6 +250,11 @@
         }
         return true
       },
+      /**
+       * 提交反馈：
+       * POST /api/feedback/submit —— 提交一条反馈（需登录）；
+       * 成功后重置表单、自动切到"我的反馈"Tab 并刷新列表，让用户立刻看到刚提交的记录。
+       */
       async handleSubmit() {
         if (this.submitting) return
         if (!this.validateForm()) return
@@ -262,6 +288,11 @@
         }
       },
       // ---------- 我的反馈 ----------
+      /**
+       * 拉取我的反馈列表：
+       * GET /api/feedback/mine —— 分页查询当前用户反馈（需登录）；
+       * reset=true 回第一页清空列表，否则追加下一页。
+       */
       async fetchMine(reset = false) {
         if (reset) {
           this.page = 1
@@ -298,6 +329,7 @@
         this.page += 1
         this.fetchMine(false)
       },
+      /** 手风琴展开/收起详情（含官方回复） */
       toggleExpand(id) {
         this.expandedId = this.expandedId === id ? null : id
       },
@@ -305,6 +337,7 @@
         this.fetchMine(true)
       },
       // ---------- 工具 ----------
+      /** 日期格式化：兼容后端 LocalDateTime "2026-09-01T10:00:00"、仅日期、毫秒时间戳，输出 YYYY-MM-DD HH:mm */
       formatDate(dt) {
         if (!dt) return ''
         const s = String(dt)

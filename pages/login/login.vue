@@ -1,3 +1,15 @@
+<!--
+  页面：登录 / 注册页
+  路由：/pages/login/login（pages.json 主包页面，未登录时由其他页面 redirectTo 进入；支持 ?mode=register 直接打开注册 Tab）
+  职责：
+    1. 双模式登录入口：微信小程序走云开发（wx.login + 云数据库 users 集合），其他端走 Spring Boot 账号密码
+    2. 非微信环境自动探测本地后端连通性，不可达时给出"重新检测 / 改地址 / 演示模式"兜底面板
+    3. 新用户首次微信登录时补全头像（chooseAvatar）与昵称（type="nickname"）
+  数据流：
+    - 微信云开发模式：cloudLogin() → 云 DB users 集合 where(_openid) 查/建用户 → 本地 storage 写 token（cloud_<openid>）+ login_mode=cloud
+    - 本地服务器模式：POST /api/auth/user/register、POST /api/auth/user/login → setTokens() 写本地 storage
+    - 登录成功后 uni.$emit('cloud-user-changed') 通知首页/个人中心刷新头像与昵称
+-->
 <template>
   <scroll-view class="container" :class="{ dark: daySettingsStore.isDarkMode, light: !daySettingsStore.isDarkMode }">
     <view class="login-card">
@@ -143,6 +155,7 @@
   // #endif
 
   // HMR 兜底：若 registerUser 编译缓存版本未携带 confirmPassword，则改用直连请求
+  // POST {baseUrl}/api/auth/user/register —— Spring Boot 注册接口
   async function registerUserFallback({ username, password, confirmPassword, nickname }) {
     return new Promise((resolve, reject) => {
       uni.request({
@@ -169,6 +182,7 @@
     })
   }
   // HMR 兜底：loginUser 缓存版本若不兼容，走页内直连
+  // POST {baseUrl}/api/auth/user/login —— Spring Boot 登录接口，返回 { token, expiresIn, user }
   async function loginUserDirect({ username, password }) {
     return new Promise((resolve, reject) => {
       uni.request({
@@ -198,8 +212,10 @@
     data() {
       return {
         daySettingsStore: useDaySettingsStore(),
+        // 当前是登录 Tab 还是注册 Tab（仅非微信账号密码模式使用）
         authMode: 'login',
         authLoading: false,
+        // 账号密码表单（非微信模式）
         authForm: {
           username: '',
           password: '',
@@ -208,14 +224,14 @@
         },
         statusType: '',
         statusMessage: '',
-        // 路由模式：'checking' | 'local' | 'cloud'
+        // 路由模式：'checking' 探测中 | 'local' 本地后端可达(走账号密码) | 'cloud' 云开发/后端不可达
         localMode: 'checking',
         // 服务器不可达兜底面板
         currentBaseUrl: '',
         retesting: false,
         // 从服务器设置页返回时是否自动重测（运行时标志，非响应式）
         retestOnShow: false,
-        // 微信登录完善信息表单
+        // 微信登录完善信息表单（新用户首登）
         showProfileForm: false,
         wxProfile: {
           nickname: '',
@@ -243,10 +259,12 @@
       // #endif
 
       // #ifndef MP-WEIXIN
-      // 非微信环境：自动检测本地服务器连通性
+      // 非微信环境：自动探测本地后端（Spring Boot）连通性
       this.currentBaseUrl = getServerBaseUrl()
       try {
+        // isLocalServerAvailable 内部会 ping /api/auth/... 健康检查，5s 内缓存
         const ok = await isLocalServerAvailable(true)
+        // 可达 → local 模式显示账号密码表单；不可达 → cloud 模式显示兜底面板
         this.localMode = ok ? 'local' : 'cloud'
       } catch (e) {
         this.localMode = 'cloud'
@@ -421,6 +439,12 @@
         }, 600)
       },
       // #endif
+      /**
+       * 账号密码登录/注册主入口（非微信环境）
+       * 流程：校验表单 → 注册模式先调 POST /api/auth/user/register（失败且报错"确认密码"相关则走 registerUserFallback 直连）
+       *      → 统一调 POST /api/auth/user/login（loginUser 失败再走 loginUserDirect 直连兜底）
+       *      → setTokens 写本地 storage → uni.$emit('cloud-user-changed') → 返回上一页
+       */
       async handleAuth() {
         if (!this.authForm.username || !this.authForm.password) {
           return uni.showToast({ title: '请填写账号和密码', icon: 'none' })
@@ -452,6 +476,8 @@
             try {
               await registerUser(regPayload)
             } catch (regErr) {
+              // 兼容旧编译缓存：若后端提示"确认密码必填/两次密码不一致"，说明打包产物里的 registerUser 还没带 confirmPassword，
+              // 则直接走页内直连 registerUserFallback 重发一次
               const msg = (regErr && regErr.message) || ''
               if (msg.indexOf('确认密码必填') >= 0 || msg.indexOf('两次密码不一致') >= 0) {
                 await registerUserFallback(regPayload)
@@ -470,9 +496,8 @@
           } catch (loginErr) {
             vo = await loginUserDirect(loginPayload)
           }
-          // 校验持久化结果
+          // 校验持久化结果：后端响应未携带 token 字段时再兜底走一次直连
           if (!isLoggedIn()) {
-            // 后端响应未携带 token 字段，回退兜底
             vo = await loginUserDirect(loginPayload)
           }
           this.setStatus('success', this.authMode === 'register' ? '注册并登录成功' : '登录成功')

@@ -1,3 +1,16 @@
+<!--
+ * ============================================================
+ * 页面：管理后台首页看板（Dashboard）
+ * 路由：/dashboard（登录后的默认落地页，侧边栏"首页看板"）
+ * 职责：聚合展示系统核心指标——总用户数、今日新增、今日活跃、
+ *       累计训练容量(kg)；用 ECharts 渲染"新增/活跃用户趋势"
+ *       折线图与"用户状态分布"环形图。
+ * 数据流：GET /dashboard/stats、/dashboard/trend/new-users、
+ *       /dashboard/trend/active-users 三个接口并行拉取（api/dashboard.js，
+ *       实际 baseURL 由 utils/request 拦截器统一拼接）；
+ *       任一接口失败时降级为仅渲染饼图，避免整页空白。
+ * ============================================================
+ -->
 <template>
   <div class="dashboard-wrap">
     <!-- 顶部 4 个统计卡片 -->
@@ -61,8 +74,10 @@
 <script setup>
 import { ref, reactive, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import * as echarts from 'echarts'
+// 看板接口：GET /dashboard/stats（统计指标）、/dashboard/trend/new-users（新增趋势）、/dashboard/trend/active-users（活跃趋势）
 import { getStats, getNewUserTrend, getActiveUserTrend } from '@/api/dashboard'
 
+// 统计指标：总用户数 / 今日新增 / 今日活跃 / 累计训练容量（来源 /dashboard/stats）
 const stats = reactive({
   totalUsers: 0,
   todayNew: 0,
@@ -70,16 +85,19 @@ const stats = reactive({
   totalVolumeKg: 0
 })
 
+// 图表容器 DOM 引用（模板 ref 绑定），ECharts 实例在其上初始化
 const chartLineRef = ref(null)
 const chartPieRef = ref(null)
 let lineChart = null
 let pieChart = null
 
+/** 容量数字格式化：非法值返回 '0'，否则按千分位展示 */
 function formatVolume(v) {
   if (v === null || v === undefined || isNaN(Number(v))) return '0'
   return Number(v).toLocaleString()
 }
 
+/** 渲染"新增/活跃用户趋势"折线图：x 轴为日期，新增/活跃双系列平滑曲线 */
 function renderLineChart(newUsers, activeUsers) {
   if (!chartLineRef.value) return
   if (!lineChart) lineChart = echarts.init(chartLineRef.value)
@@ -99,6 +117,7 @@ function renderLineChart(newUsers, activeUsers) {
   })
 }
 
+/** 渲染"用户状态分布"环形图：总用户 / 今日新增 / 今日活跃 三段占比 */
 function renderPieChart() {
   if (!chartPieRef.value) return
   if (!pieChart) pieChart = echarts.init(chartPieRef.value)
@@ -121,13 +140,16 @@ function renderPieChart() {
   })
 }
 
+/** 窗口尺寸变化时自适应图表大小（防抖由浏览器 resize 频率控制，图表自带 resize 接口） */
 function handleResize() {
   lineChart?.resize()
   pieChart?.resize()
 }
 
+/** 页面挂载：并行拉取三个统计接口，成功后渲染双图表；失败时降级只渲染饼图，并注册窗口 resize 监听 */
 onMounted(async () => {
   try {
+    // GET /dashboard/stats + /dashboard/trend/new-users + /dashboard/trend/active-users 并行请求
     const [s, n, a] = await Promise.all([getStats(), getNewUserTrend(), getActiveUserTrend()])
     Object.assign(stats, s || {})
     await nextTick()
@@ -142,6 +164,7 @@ onMounted(async () => {
   window.addEventListener('resize', handleResize)
 })
 
+/** 页面卸载：移除 resize 监听并销毁 ECharts 实例，防止内存泄漏 */
 onBeforeUnmount(() => {
   window.removeEventListener('resize', handleResize)
   lineChart?.dispose()

@@ -1,7 +1,21 @@
+<!--
+ * ============================================================
+ * 页面：系统公告（公告列表 + 分类 Tab + 详情弹窗）
+ * 路由：/subpkg-secondary/announce/announce
+ *       入口："我的"/profile 页或首页公告入口 navigateTo 进入
+ * 职责：按"全部/系统/活动/版本"分类分页拉取后端公告，展示卡片列表
+ *       （标题/类型/置顶/浏览量/摘要），点击弹出详情弹窗；
+ *       支持顶部 Tab 左右滑动切换分类（swipeTabMixin）。
+ * 数据流：公告数据来自本地 Spring Boot 后端（不走微信云开发）——
+ *        GET /api/announce/list 分页列表（公开无需登录）；
+ *        GET /api/announce/{id} 详情（公开）。
+ *        打开详情时浏览量由后端自增，前端回写列表项。
+ * ============================================================
+ -->
 <template>
   <scroll-view class="container" :class="{ dark: daySettingsStore.isDarkMode, light: !daySettingsStore.isDarkMode, 'liquid-glass': daySettingsStore.liquidGlassEnabled }" scroll-y="true"
     @touchstart="onSwipeTouchStart" @touchmove="onSwipeTouchMove" @touchend="onSwipeTouchEnd">
-    <!-- 分类筛选 -->
+    <!-- 分类筛选 Tab：全部/系统/活动/版本，支持左右滑动切换（swipeTabMixin 提供手势与高亮指示条） -->
     <view class="swipe-tab-bar" :class="{ 'no-transition': swipeNoTransition }">
       <view class="swipe-tab-highlight" :style="swipeHighlightStyle"></view>
       <view
@@ -87,31 +101,36 @@
   import swipeTabMixin from '../mixins/swipeTabMixin.js'
 
   export default {
-    mixins: [swipeTabMixin],
+    mixins: [swipeTabMixin], // 混入：提供 Tab 左右滑动手势、高亮指示条位置测量
     data() {
       return {
         daySettingsStore: useDaySettingsStore(),
-        activeDetail: null,
-        announcements: [],
-        activeType: null, // null = 全部
+        activeDetail: null, // 当前打开的详情弹窗对象（null = 关闭）
+        announcements: [],  // 当前分类下已加载的公告列表（分页累加）
+        activeType: null,   // 当前分类：null=全部，1=系统，2=活动，3=版本
+        // 分类 Tab 定义：value 即传给后端 type 参数
         typeTabs: [
           { label: '全部', value: null },
           { label: '系统', value: 1 },
           { label: '活动', value: 2 },
           { label: '版本', value: 3 },
         ],
+        // 分页参数
         page: 1,
         size: 10,
-        total: 0,
+        total: 0,       // 后端返回的总数，用于判断是否还有下一页
+        // 加载态：首屏 loading / 上拉 loadingMore / 错误提示
         loading: false,
         loadingMore: false,
         hasMore: true,
         errorMsg: '',
       }
     },
+    /** 页面加载：按当前分类拉第一页公告 */
     onLoad() {
       this.fetchList(true)
     },
+    /** 每次显示：重新测量 Tab 指示条位置（切换返回后高亮条对齐） */
     onShow() {
       this.swipeMeasureTabRects()
     },
@@ -119,11 +138,17 @@
       this.swipeMeasureTabRects()
     },
     computed: {
+      /** 当前 Tab 下标：用于高亮指示条定位（全部分类 value=null → findIndex 返回 0） */
       swipeCurrentIndex() {
         return this.typeTabs.findIndex(t => t.value === this.activeType)
       },
     },
     methods: {
+      /**
+       * 拉取公告列表：reset=true 时回到第一页清空列表（切分类/下拉刷新）；
+       * 否则追加下一页。
+       * GET /api/announce/list —— 分页查询公告（公开接口，auth:false）
+       */
       async fetchList(reset = false) {
         if (reset) {
           this.page = 1
@@ -147,6 +172,7 @@
           } else {
             this.announcements = this.announcements.concat(list)
           }
+          // 已加载条数 < 总数 → 还有下一页
           this.hasMore = this.announcements.length < this.total
         } catch (e) {
           this.errorMsg = e?.message || '加载失败'
@@ -156,16 +182,23 @@
           this.loadingMore = false
         }
       },
+      /** Tab 切换回调（点击/滑动结束触发）：切换分类并重新拉第一页 */
       onSwipeTabChange(nextIdx) {
         const tab = this.typeTabs[nextIdx]
         this.activeType = tab.value
         this.fetchList(true)
       },
+      /** 点击"加载更多"：页码 +1 后追加下一页 */
       loadMore() {
         if (this.loadingMore || !this.hasMore) return
         this.page += 1
         this.fetchList(false)
       },
+      /**
+       * 打开公告详情：先用列表已带内容秒开弹窗，再请求详情接口
+       * GET /api/announce/{id} —— 获取详情（后端同时自增浏览量）；
+       * 成功后用详情字段覆盖弹窗内容，并把最新浏览量回写到列表对应项。
+       */
       async openDetail(item) {
         // 先用列表已有内容展示，再请求详情刷新浏览量与最新内容
         this.activeDetail = item
@@ -191,10 +224,12 @@
       closeDetail() {
         this.activeDetail = null
       },
+      /** 错误态点击重试 */
       reload() {
         this.fetchList(true)
       },
       // ---------- 字段映射工具 ----------
+      /** 公告类型 → 图标：1系统📢 / 2活动🎉 / 3版本🔧 */
       typeIcon(type) {
         switch (type) {
           case 1: return '📢'
@@ -203,11 +238,13 @@
           default: return '📢'
         }
       },
+      /** 摘要：取正文第一行，超 50 字截断加省略号 */
       summaryOf(content) {
         if (!content) return ''
         const firstLine = String(content).split(/\r?\n/)[0] || ''
         return firstLine.length > 50 ? firstLine.slice(0, 50) + '...' : firstLine
       },
+      /** 日期格式化：兼容后端 LocalDateTime 串 "2026-09-01T10:00:00" 与毫秒时间戳，统一输出 YYYY-MM-DD */
       formatDate(dt) {
         if (!dt) return ''
         // 后端 LocalDateTime 序列化为 "2026-09-01T10:00:00" 或时间戳

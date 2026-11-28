@@ -1,3 +1,17 @@
+<!--
+  页面：身体数据（身体档案 + TDEE 消耗估算 + 体重趋势图）
+  路由：/subpkg-secondary/bodyData/bodyData（pages.json 注册，导航栏标题“身体数据”）
+  职责：
+    1) 身体档案表单：性别 / 出生年月 / 身高 / 体重 / 活动系数，失焦即自动保存；
+    2) 依据 Mifflin-St Jeor 公式实时计算基础代谢 BMR 与每日总消耗 TDEE；
+    3) 体重趋势折线图：本地 canvas 手绘，支持时间范围切换、手指滑动十字准星查看数值；
+    4) 补录历史体重：月历选日 → 录入体重 → 同天覆盖，可回看某天是否已有记录。
+  数据流：
+    读写本地 Pinia store useUserProfileStore（持久化键 storage: fitness_user_profile），
+    含字段 gender/birthDate/height/weight/activityFactor 与 weightHistory 体重序列；
+    BMR/TDEE/age 均为 store 内基于上述字段派生的 computed。本页不直连后端，
+    数据随“数据备份”页统一导出/导入。
+-->
 <template>
   <view class="container" :class="{ dark: daySettingsStore.isDarkMode, light: !daySettingsStore.isDarkMode, 'liquid-glass': daySettingsStore.liquidGlassEnabled }">
     <scroll-view class="page-scroll" scroll-y="true">
@@ -106,7 +120,7 @@
           <text class="legend-text">体重 (kg)</text>
         </view>
         <view class="chart-title-actions">
-          <view class="backfill-btn" @click="showBackfill = true">补录历史体重</view>
+          <view class="backfill-btn" @click="openBackfill()">补录历史体重</view>
           <view class="chart-help-btn" @click="showWeightHelp = true">?</view>
         </view>
       </view>
@@ -146,21 +160,53 @@
       </view>
 
       <!-- 补录历史体重弹窗 -->
-      <view v-if="showBackfill" class="help-overlay" @click="showBackfill = false">
-        <view class="help-panel" @click.stop>
+      <view v-if="showBackfill" class="help-overlay" @click="closeBackfill">
+        <view class="help-panel backfill-panel" @click.stop>
           <view class="help-title">补录历史体重</view>
-          <picker mode="date" :value="backfillDate" :end="todayDate" @change="onBackfillDateChange">
-            <view class="backfill-row">
-              <text class="backfill-label">日期</text>
-              <text class="backfill-value">{{ backfillDate === todayDate ? '今天' : backfillDate }} ›</text>
+
+          <!-- 月历：直观区分有/无体重记录 -->
+          <view class="backfill-cal">
+            <view class="backfill-cal-header">
+              <view class="backfill-cal-nav" @click="backfillPrevMonth">‹</view>
+              <text class="backfill-cal-title">{{ calYear }}年{{ calMonth + 1 }}月</text>
+              <view class="backfill-cal-nav" :class="{ disabled: isCalAtCurrentMonth }" @click="backfillNextMonth">›</view>
             </view>
-          </picker>
+            <view class="backfill-cal-weekdays">
+              <text class="backfill-cal-weekday" v-for="w in calWeekdays" :key="w">{{ w }}</text>
+            </view>
+            <view class="backfill-cal-grid">
+              <view v-for="cell in backfillCalendarDays" :key="cell.key"
+                class="backfill-cal-cell"
+                :class="{ empty: cell.isEmpty, selected: cell.isSelected, today: cell.isToday, muted: cell.isFuture }"
+                @click="!cell.isEmpty && !cell.isFuture && onCalendarSelect(cell.full)">
+                <text class="backfill-cal-day">{{ cell.isEmpty ? '' : cell.day }}</text>
+                <view v-if="!cell.isEmpty" class="backfill-cal-dot" :class="{ on: cell.hasWeight }"></view>
+              </view>
+            </view>
+            <view class="backfill-cal-legend">
+              <view class="backfill-cal-legend-item">
+                <view class="backfill-cal-dot on"></view>
+                <text>有记录</text>
+              </view>
+              <view class="backfill-cal-legend-item">
+                <view class="backfill-cal-dot"></view>
+                <text>缺记录</text>
+              </view>
+            </view>
+          </view>
+
+          <view class="backfill-row">
+            <text class="backfill-label">日期</text>
+            <text class="backfill-value">{{ backfillDate === todayDate ? '今天' : backfillDate }}</text>
+          </view>
           <view class="backfill-row">
             <text class="backfill-label">体重(kg)</text>
             <input class="backfill-input" type="digit" v-model="backfillWeight" placeholder="20-300" maxlength="5" />
           </view>
+          <text class="backfill-status" :class="{ has: backfillExisting != null }">{{ backfillDateInfo }}</text>
+
           <view class="backfill-actions">
-            <view class="backfill-cancel" @click="showBackfill = false">取消</view>
+            <view class="backfill-cancel" @click="closeBackfill">取消</view>
             <view class="backfill-confirm" @click="confirmBackfill">确认补录</view>
           </view>
         </view>
@@ -194,6 +240,7 @@
 </template>
 
 <script>
+  // daySettingsStore：全局深浅色/液态玻璃开关；userProfileStore：身体档案数据源（本地持久化）
   import { useDaySettingsStore } from '@/stores/daySettings.js'
   import { useUserProfileStore } from '@/stores/userProfile.js'
   import { getSystemInfo, measureTextWidth } from '@/utils/canvasHelper.js'
@@ -217,8 +264,10 @@
   export default {
     data() {
       return {
+        // 两个 Pinia store 实例（onLoad 中注入，Options API 下不能直接解构）
         daySettingsStore: null,
         store: null,
+        // 身体档案表单：与 store 字段一一对应，编辑时为本地镜像，保存后回写 store
         form: {
           gender: 'male',
           birthDate: '',
@@ -226,6 +275,7 @@
           weight: '',
           activityFactor: 1.2,
         },
+        // 活动系数候选表（Mifflin-St Jeor TDEE = BMR × 活动系数）
         factors: [
           { value: 1.2, name: '久坐', desc: '几乎不运动，办公室久坐，日常仅少量走动' },
           { value: 1.375, name: '轻度', desc: '每周轻度运动 1-3 次，如散步、瑜伽、轻度健身' },
@@ -234,19 +284,25 @@
           { value: 1.9, name: '极高', desc: '重体力劳动，或专业运动员每日高强度训练' },
         ],
         hint: '',
-        profileCollapsed: false,
-        showWeightHelp: false,
+        profileCollapsed: false,   // 身体档案表单折叠态（本地 storage 记忆）
+        showWeightHelp: false,     // 体重指标说明弹窗显隐
+        // 趋势图 canvas 状态：微信小程序用 uni.createCanvasContext，H5 用原生 2d context，两套分支
         canvasId: 'weightTrendCanvas',
         canvasWidth: 340,
         canvasHeight: 220,
         canvasReady: false,
         ctx: null,
         isMiniProgram: false,
+        // 今日基准日期（出生年月上限、补录默认日期均以此计算）
         todayMonth: '',
         todayDate: '',
+        // 补录弹窗状态：选中日期 / 录入体重 / 弹窗显隐 / 当前浏览年月
         backfillDate: '',
         backfillWeight: '',
         showBackfill: false,
+        calWeekdays: ['日', '一', '二', '三', '四', '五', '六'],
+        calYear: 0,
+        calMonth: 0,
         // 十字准星（手指滑动查看）
         crosshairActive: false,
         crosshairIndex: -1,
@@ -262,6 +318,7 @@
       }
     },
     computed: {
+      // 年龄 / BMR / TDEE 均由 userProfileStore 内部按 Mifflin-St Jeor 公式派生，本页只读展示
       age() {
         return this.store ? this.store.age : 0
       },
@@ -273,6 +330,7 @@
         if (!this.store) return null
         return this.store.tdee
       },
+      // 展示层：数值为空时显示占位符 “--”
       bmrDisplay() {
         return this.bmr === null ? '--' : fmt(this.bmr) + ' kcal'
       },
@@ -353,7 +411,61 @@
         }
         return { avgText: a1.toFixed(2) + ' kg', insufficient, diffLabel, diffClass }
       },
+
+      // 补录月历：date -> weight 快速查询
+      weightMap() {
+        const map = {}
+        this.chartItems.forEach(it => { map[it.date] = it.weight })
+        return map
+      },
+      // 当前显示月是否等于今天所在月（禁止向后翻到未来）
+      isCalAtCurrentMonth() {
+        const now = new Date()
+        return this.calYear === now.getFullYear() && this.calMonth === now.getMonth()
+      },
+      // 42 格月历数据
+      backfillCalendarDays() {
+        const y = this.calYear
+        const m = this.calMonth
+        const firstWeekday = new Date(y, m, 1).getDay()
+        const daysInMonth = new Date(y, m + 1, 0).getDate()
+        const now = new Date()
+        const cells = []
+        for (let i = 0; i < 42; i++) {
+          const dayNum = i - firstWeekday + 1
+          if (dayNum < 1 || dayNum > daysInMonth) {
+            cells.push({ key: 'empty-' + i, isEmpty: true })
+            continue
+          }
+          const full = y + '-' + String(m + 1).padStart(2, '0') + '-' + String(dayNum).padStart(2, '0')
+          cells.push({
+            key: full,
+            day: dayNum,
+            full,
+            isEmpty: false,
+            hasWeight: this.weightMap[full] != null,
+            isToday: full === this.todayDate,
+            isSelected: full === this.backfillDate,
+            isFuture: new Date(y, m, dayNum) > now,
+          })
+        }
+        return cells
+      },
+      // 选中日期是否已有记录（返回该日体重，无则 null）
+      backfillExisting() {
+        if (!this.backfillDate) return null
+        const w = this.weightMap[this.backfillDate]
+        return w != null ? w : null
+      },
+      // 选中日期状态提示文案
+      backfillDateInfo() {
+        if (!this.backfillDate) return ''
+        return this.backfillExisting != null
+          ? '该天已有记录 ' + fmt(this.backfillExisting) + ' kg，确认后将覆盖更新'
+          : '该天暂无记录，确认后将新增一条'
+      },
     },
+    // onLoad：页面加载一次。注入 store、算好今日基准日期、把补录月历定位到当月
     onLoad() {
       this.daySettingsStore = useDaySettingsStore()
       this.daySettingsStore.load()
@@ -362,7 +474,12 @@
       this.todayMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
       this.todayDate = `${this.todayMonth}-${String(now.getDate()).padStart(2, '0')}`
       this.backfillDate = this.todayDate
+      const backfillParts = this.backfillDate.split('-').map(Number)
+      this.calYear = backfillParts[0]
+      this.calMonth = backfillParts[1] - 1
     },
+    // onShow：每次进入页面（含从补录弹窗/其他页返回）时重新拉取本地数据并重绘图表，
+    // 保证体重被别处修改后本页是最新的；首进时给性别兜底默认男，避免 TDEE 公式缺参数
     onShow() {
       if (!this.store) return
       this.store.load()
@@ -377,12 +494,14 @@
         setTimeout(() => this.initChart(), 60)
       })
     },
+    // onReady：页面布局完成后再初始化 canvas（此时节点宽高才测得到）
     onReady() {
       this.$nextTick(() => {
         setTimeout(() => this.initChart(), 60)
       })
     },
     methods: {
+      // 把 store 里的档案字段同步到本页表单（编辑前的镜像）
       syncFromStore() {
         const s = this.store
         this.form = {
@@ -393,42 +512,94 @@
           activityFactor: s.activityFactor || 1.2,
         }
       },
+      // 点选性别 chip：直接写表单并立即保存
       setGender(g) {
         this.form.gender = g
         this.saveField('gender')
       },
+      // 点选活动系数 chip：立即保存
       setFactor(v) {
         this.form.activityFactor = v
         this.saveField('activityFactor')
       },
+      // 出生年月 picker 回调：立即保存
       onBirthChange(e) {
         this.form.birthDate = e.detail.value
         this.saveField('birthDate')
       },
-      onBackfillDateChange(e) {
-        this.backfillDate = e.detail.value
+      // 打开补录弹窗：重置输入、默认选中今天、月历回到当月
+      openBackfill() {
+        this.backfillWeight = ''
+        this.backfillDate = this.todayDate
+        const parts = this.backfillDate.split('-').map(Number)
+        this.calYear = parts[0]
+        this.calMonth = parts[1] - 1
+        this.showBackfill = true
       },
+      closeBackfill() {
+        this.showBackfill = false
+      },
+      // 月历上翻一月：不早于最早一条体重记录所在月（无记录时最多回溯近 2 年）
+      backfillPrevMonth() {
+        // 上限：最早一条记录所在月；无记录时允许回溯近 2 年
+        let floor
+        const earliest = this.chartItems[0]
+        if (earliest && earliest.date) {
+          const m = /^(\d{4})-(\d{2})/.exec(earliest.date)
+          floor = m ? new Date(Number(m[1]), Number(m[2]) - 1, 1) : new Date()
+        } else {
+          const now = new Date()
+          floor = new Date(now.getFullYear(), now.getMonth() - 24, 1)
+        }
+        if (new Date(this.calYear, this.calMonth - 1, 1) < floor) return
+        this.calMonth--
+        if (this.calMonth < 0) {
+          this.calMonth = 11
+          this.calYear--
+        }
+      },
+      // 月历下翻一月：禁止翻到未来月（isCalAtCurrentMonth 为真时锁死）
+      backfillNextMonth() {
+        if (this.isCalAtCurrentMonth) return
+        this.calMonth++
+        if (this.calMonth > 11) {
+          this.calMonth = 0
+          this.calYear++
+        }
+      },
+      // 月历选日：把选中日设为补录日期，若该日已有记录则回填原体重便于覆盖
+      onCalendarSelect(full) {
+        this.backfillDate = full
+        // 选到已有记录的天：自动回填原体重，便于查看或覆盖
+        const w = this.weightMap[full]
+        this.backfillWeight = w != null ? fmt(w) : ''
+      },
+      // 切换时间范围（全部/1月/3月/6月/1年）：重置准星并重绘
       onRangeClick(val) {
         this.activeRange = val
         this.crosshairActive = false
         this.$nextTick(() => this.drawChart())
       },
+      // 手指按下：进入十字准星模式，按触点 x 坐标吸附最近数据点
       onChartTouchStart(e) {
         const touch = e.touches ? e.touches[0] : (e.changedTouches ? e.changedTouches[0] : null)
         if (!touch) return
         this.crosshairActive = true
         this.updateCrosshair(touch)
       },
+      // 手指拖动：实时跟随数据点更新准星与数值气泡
       onChartTouchMove(e) {
         if (!this.crosshairActive) return
         const touch = e.touches ? e.touches[0] : (e.changedTouches ? e.changedTouches[0] : null)
         if (!touch) return
         this.updateCrosshair(touch)
       },
+      // 抬手：退出准星并重绘干净折线
       onChartTouchEnd() {
         this.crosshairActive = false
         this.drawChart()
       },
+      // 把触点 x 坐标换算成最近数据点下标（仅下标变化才重绘，减少绘制次数）
       updateCrosshair(touch) {
         const items = this.rangeItems
         if (!items || !items.length) return
@@ -441,12 +612,14 @@
           this.drawChart()
         }
       },
+      // 等距分布的折线图：触点 x → 最近数据点下标（钳制在 0~count-1）
       nearestIndex(x, plotW, count) {
         if (count <= 1) return 0
         const step = plotW / (count - 1)
         const raw = Math.round(x / step)
         return Math.max(0, Math.min(count - 1, raw))
       },
+      // 确认补录：校验体重范围 20-300 → 写入 store.recordWeight（同天覆盖）→ 重绘
       confirmBackfill() {
         const v = Number(this.backfillWeight)
         if (!this.backfillWeight || Number.isNaN(v)) {
@@ -463,12 +636,15 @@
         this.backfillWeight = ''
         this.$nextTick(() => this.drawChart())
       },
+      // 折叠/展开身体档案表单，状态写入本地 storage（fitness_body_profile_collapsed）
       toggleProfileCollapse() {
         this.profileCollapsed = !this.profileCollapsed
         try {
           uni.setStorageSync('fitness_body_profile_collapsed', this.profileCollapsed ? '1' : '0')
         } catch (e) {}
       },
+      // 表单统一保存入口：按字段拼 patch → store.updateProfile 写回本地持久化；
+      // 体重额外入 weightHistory 并触发趋势图重绘
       saveField(field) {
         this.hint = ''
         const patch = {}
@@ -503,6 +679,7 @@
       },
 
       /* ================= 体重趋势图 ================= */
+      // 初始化：先测容器真实宽度（取设备信息后用 selectorQuery 量 .chart-box），再建 canvas
       initChart() {
         const sysInfoPromise = getSystemInfo()
         sysInfoPromise.then(() => {
@@ -518,6 +695,8 @@
         })
       },
 
+      // 按平台拿绘图上下文：微信小程序用 uni.createCanvasContext（旧版 API，需 ctx.draw() 提交）；
+      // H5 用原生 canvas 2d，并按 devicePixelRatio 放大画布再 scale 回 CSS 像素，避免高分屏发虚
       setupCanvas() {
         const id = this.canvasId
         const isWx = typeof wx !== 'undefined' && wx.canIUse
@@ -541,6 +720,8 @@
         }
       },
 
+      // 全量重绘折线图：空数据则清屏返回；否则依次画网格/y轴刻度/首记录中位线/x轴日期/
+      // 坐标轴边框/折线/数据点/末端高亮数值/首点标注，最后若准星激活再叠加十字线与数值气泡
       drawChart() {
         if (!this.canvasReady || !this.ctx) return
         const ctx = this.ctx
@@ -1127,6 +1308,144 @@
   .backfill-confirm {
     background: linear-gradient(135deg, #379bff, #2d82d6);
     color: #fff;
+  }
+
+  /* 补录弹窗：月历 */
+  .backfill-panel {
+    padding-bottom: 18px;
+  }
+
+  .backfill-cal {
+    margin-bottom: 6px;
+  }
+
+  .backfill-cal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 4px 8px;
+  }
+
+  .backfill-cal-nav {
+    width: 30px;
+    height: 30px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 18px;
+    color: var(--text-secondary);
+    background: var(--bg-tertiary);
+    border-radius: 50%;
+  }
+
+  .backfill-cal-nav.disabled {
+    opacity: 0.35;
+  }
+
+  .backfill-cal-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .backfill-cal-weekdays {
+    display: flex;
+    padding-bottom: 4px;
+  }
+
+  .backfill-cal-weekday {
+    flex: 1;
+    text-align: center;
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .backfill-cal-grid {
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  .backfill-cal-cell {
+    position: relative;
+    width: calc(100% / 7);
+    height: 40px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    border-radius: 10rpx;
+  }
+
+  .backfill-cal-cell.empty {
+    visibility: hidden;
+  }
+
+  .backfill-cal-day {
+    font-size: 13px;
+    color: var(--text-primary);
+    font-weight: 500;
+  }
+
+  .backfill-cal-cell.muted .backfill-cal-day {
+    color: var(--text-muted);
+  }
+
+  .backfill-cal-cell.selected {
+    background: var(--primary);
+  }
+
+  .backfill-cal-cell.selected .backfill-cal-day {
+    color: #fff;
+  }
+
+  .backfill-cal-cell.today:not(.selected) {
+    box-shadow: 0 0 0 1.5px var(--primary) inset;
+  }
+
+  .backfill-cal-dot {
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--text-muted);
+    opacity: 0.4;
+    margin-top: 2px;
+  }
+
+  .backfill-cal-dot.on {
+    background: var(--primary);
+    opacity: 1;
+  }
+
+  .backfill-cal-cell.selected .backfill-cal-dot {
+    background: #fff;
+    opacity: 1;
+  }
+
+  .backfill-cal-legend {
+    display: flex;
+    justify-content: center;
+    gap: 18px;
+    padding-top: 6px;
+    margin-top: 2px;
+  }
+
+  .backfill-cal-legend-item {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .backfill-status {
+    display: block;
+    margin-top: 8px;
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+
+  .backfill-status.has {
+    color: #e6a23c;
   }
 
   .chart-canvas {

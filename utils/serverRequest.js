@@ -17,6 +17,9 @@ const AVATAR_CACHE_KEY = 'fitnote_avatar_cache'
 const AVATAR_IMAGE_CACHE_KEY = 'fitnote_avatar_image_cache'
 const PROFILE_CACHE_KEY = 'fitnote_profile_cache'
 
+/** 单张 base64 头像缓存体积上限（data URL 字符串长度，约 600KB），超限不缓存，避免撑爆本地 storage */
+const MAX_AVATAR_CACHE_BYTES = 600 * 1024
+
 export function getAccessToken() {
   return uni.getStorageSync(TOKEN_KEYS.ACCESS) || ''
 }
@@ -86,12 +89,17 @@ export function getCachedAvatarUrl() {
  */
 export function cacheAvatarImage(url, base64) {
   try {
+    if (!url || !base64) return
+    // 超过体积上限不缓存：图片仍可正常显示，只是不做离线兜底，
+    // 防止大 base64 撑爆本地 storage 导致整体写入失败、缓存被静默清空
+    if (base64.length > MAX_AVATAR_CACHE_BYTES) return
     const cache = uni.getStorageSync(AVATAR_IMAGE_CACHE_KEY) || {}
     cache[url] = {
       data: base64,
       timestamp: Date.now(),
     }
-    // 限制缓存数量，最多保留5个头像
+    // 限制缓存数量，最多保留5个头像（按时间 LRU 淘汰最旧；
+    // 头像重新上传后 URL 变化，旧 key 自然被挤出）
     const keys = Object.keys(cache)
     if (keys.length > 5) {
       keys.sort((a, b) => cache[a].timestamp - cache[b].timestamp)
@@ -113,16 +121,29 @@ export function getCachedAvatarImage(url) {
   try {
     const cache = uni.getStorageSync(AVATAR_IMAGE_CACHE_KEY) || {}
     const entry = cache[url]
-    if (!entry) return null
-    // 缓存有效期7天
-    if (Date.now() - entry.timestamp > 7 * 24 * 60 * 60 * 1000) {
-      delete cache[url]
-      uni.setStorageSync(AVATAR_IMAGE_CACHE_KEY, cache)
-      return null
-    }
+    if (!entry || !entry.data) return null
+    // 头像缓存不再按时间过期：头像本身很少变更，只要数量不超上限（LRU 淘汰）就保留，
+    // 保证离线 / 服务器文件丢失时本地 base64 始终可兜底显示
     return entry.data
   } catch (e) {
     return null
+  }
+}
+
+/**
+ * 删除单条头像 base64 缓存（图片加载失败后清理失效条目，避免反复重试）
+ * @param {string} url 头像URL
+ */
+export function removeCachedAvatarImage(url) {
+  try {
+    if (!url) return
+    const cache = uni.getStorageSync(AVATAR_IMAGE_CACHE_KEY) || {}
+    if (cache[url]) {
+      delete cache[url]
+      uni.setStorageSync(AVATAR_IMAGE_CACHE_KEY, cache)
+    }
+  } catch (e) {
+    console.warn('删除头像缓存失败:', e)
   }
 }
 
@@ -523,6 +544,8 @@ export default {
   getCurrentUser,
   updateCurrentUser,
   getCachedAvatarUrl,
+  getCachedAvatarImage,
+  removeCachedAvatarImage,
   resolveAvatarUrl,
   SERVER_BASE_URL,
 }

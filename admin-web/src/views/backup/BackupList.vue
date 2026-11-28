@@ -1,6 +1,23 @@
+<!--
+ * ============================================================
+ * 页面：备份管理 - 备份列表（BackupList）
+ * 路由：/backup/list（侧边栏"备份管理"目录下的"备份列表"菜单，
+ *       权限标识 backup:list；删除按钮另需 backup:delete）
+ * 职责：分页查看全平台用户的训练备份记录（文件名/大小/类型/统计概览），
+ *       支持按用户ID、文件名模糊搜索；可在线预览备份完整内容
+ *       （概览/模板/每日训练数据/动作库/纪念日 五个 Tab），
+ *       可下载原始备份 JSON 文件或逻辑删除备份。
+ * 数据流：GET /admin/backup/list（分页列表，api/backup.js）；
+ *       预览 GET /admin/backup/{id}/preview；
+ *       下载 GET /admin/backup/{id}/download（blob 流）；
+ *       删除 DELETE /admin/backup/{id}。
+ *       下载文件走 axios responseType=blob，前端用 URL.createObjectURL
+ *       触发浏览器保存。
+ * ============================================================
+ -->
 <template>
   <div class="page-wrap">
-    <!-- 搜索栏 -->
+    <!-- 搜索栏：按用户ID精确 / 文件名模糊筛选，回车或点搜索触发查询 -->
     <el-card shadow="never" class="search-bar glass-card">
       <el-form :inline="true" :model="query" @submit.prevent>
         <el-form-item label="用户ID">
@@ -31,7 +48,7 @@
       </el-form>
     </el-card>
 
-    <!-- 表格 -->
+    <!-- 备份记录表格：一行一份备份，右侧固定操作列（预览/下载/删除） -->
     <el-card shadow="never" class="table-card glass-card glass-loading">
       <el-table
         v-loading="loading"
@@ -94,6 +111,7 @@
         </el-table-column>
       </el-table>
 
+      <!-- 分页：页容量变化时重置回第1页（handleSearch）；翻页只拉数据不重置筛选（fetchList） -->
       <div class="pager glass-pagination">
         <el-pagination
           v-model:current-page="query.page"
@@ -243,7 +261,7 @@
                       v-for="(act, ai) in day.actionNames"
                       :key="ai"
                       class="day-action-item"
-                      :class="{ active: expandedActions[`${day.date}_${act}`] }"
+                      :class="{ active: isExpanded(day.date, act) }"
                       @click="toggleActionExpand(day.date, act)"
                     >
                       <span class="day-action-name">{{ act }}</span>
@@ -260,14 +278,14 @@
                 <div
                   v-for="(act, ai) in day.actionNames"
                   :key="'detail_' + ai"
-                  v-show="expandedActions[`${day.date}_${act}`] && day.actionEntries?.[act]?.length"
+                  v-show="isExpanded(day.date, act) && day.actionEntries?.[act]?.length"
                   class="day-action-detail"
                 >
                   <div class="detail-table">
                     <div class="detail-row detail-header">
                       <span class="detail-col-idx">组</span>
-                      <span class="detail-col-weight">重量 (kg)</span>
-                      <span class="detail-col-reps">次数</span>
+                      <span class="detail-col-type">类型</span>
+                      <span class="detail-col-stages">组内明细</span>
                       <span class="detail-col-total">容量 (kg)</span>
                     </div>
                     <div
@@ -276,8 +294,25 @@
                       class="detail-row"
                     >
                       <span class="detail-col-idx">{{ ei + 1 }}</span>
-                      <span class="detail-col-weight">{{ entry.weight ?? '-' }}</span>
-                      <span class="detail-col-reps">{{ entry.reps ?? '-' }}</span>
+                      <span class="detail-col-type">
+                        <el-tag
+                          v-if="entryTypeLabel(entry)"
+                          size="small"
+                          :type="entryTypeTagType(entry)"
+                          effect="plain"
+                        >{{ entryTypeLabel(entry) }}</el-tag>
+                        <span v-else class="type-empty">-</span>
+                      </span>
+                      <span class="detail-col-stages">
+                        <span
+                          v-for="(st, si) in entryStages(entry)"
+                          :key="si"
+                          class="stage-chip"
+                        >
+                          <span class="stage-text">{{ stageText(entry, st) }}</span>
+                          <span class="stage-total">{{ formatVolume(st.total) }} kg</span>
+                        </span>
+                      </span>
                       <span class="detail-col-total">{{ formatVolume(entry.total) }}</span>
                     </div>
                   </div>
@@ -352,11 +387,18 @@ import { ref, reactive, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search, Refresh, View, Download, Calendar, ArrowDown } from '@element-plus/icons-vue'
 import { getBackupList, deleteBackup, getBackupPreview, downloadBackup } from '@/api/backup'
+// 接口汇总（api/backup.js 封装，baseURL 由 utils/request 拦截器统一拼接）：
+//   GET    /admin/backup/list            分页查询备份列表
+//   GET    /admin/backup/{id}/preview    备份完整预览数据（概览+模板+训练日+动作库+纪念日）
+//   GET    /admin/backup/{id}/download   下载原始备份 JSON（responseType=blob）
+//   DELETE /admin/backup/{id}            删除一份备份
 
-const loading = ref(false)
-const tableData = ref([])
-const total = ref(0)
+// ===== 列表页状态 =====
+const loading = ref(false)            // 表格加载遮罩
+const tableData = ref([])             // 当前页备份记录，来自 list 接口的 records
+const total = ref(0)                  // 总条数，分页器使用
 
+// 筛选 + 分页参数：userId 精确筛选某用户，keyword 文件名模糊；page/size 服务端分页
 const query = reactive({
   userId: undefined,
   keyword: '',
@@ -364,24 +406,102 @@ const query = reactive({
   size: 10
 })
 
-// 备份预览相关
+// ===== 备份预览弹窗状态 =====
 const previewDialogVisible = ref(false)
 const previewLoading = ref(false)
-const activeTab = ref('overview')
-const previewData = ref({})
-const currentBackupRow = ref(null)
-const expandedActions = reactive({}) // { "date_actionName": true/false }
+const activeTab = ref('overview')     // 弹窗内默认停在"概览"Tab
+const previewData = ref({})           // preview 接口返回的完整备份内容
+const currentBackupRow = ref(null)    // 当前正在预览的列表行（拿文件名等元信息）
+// 互斥展开：当前展开的动作 key（"日期_动作名"），一次只展开一个
+const expandedKey = ref(null)
 
-/** 切换动作展开/收起 */
+/** 切换动作展开/收起（互斥：展开新动作自动关闭上一个） */
 function toggleActionExpand(date, actionName) {
   const key = `${date}_${actionName}`
-  expandedActions[key] = !expandedActions[key]
+  expandedKey.value = expandedKey.value === key ? null : key
 }
 
+/** 当前动作是否展开 */
+function isExpanded(date, actionName) {
+  return expandedKey.value === `${date}_${actionName}`
+}
+
+/** 组类型标签文案：对齐小程序端 dayHelper 语义（暂停/递减/复合/递增） */
+function entryTypeLabel(entry) {
+  const t = entry?.type
+  if (t === 'decreasing') return '🔻 递减'
+  if (t === 'paused') return '⏸ 暂停'
+  if (t === 'composite') {
+    const sub = compositeSubType(entry.stages)
+    if (sub === 'decreasing') return '🔻 递减'
+    if (sub === 'paused') return '⏸ 暂停'
+    if (sub === 'increasing') return '🔺 递增'
+    return '🔗 复合'
+  }
+  // normal（普通组）与旧数据无 type 字段：统一显示"正常组"
+  return '正常组'
+}
+
+/** 组类型标签主题色 */
+function entryTypeTagType(entry) {
+  const t = entry?.type
+  if (t === 'decreasing') return 'danger'
+  if (t === 'paused') return 'warning'
+  if (t === 'composite') {
+    const sub = compositeSubType(entry.stages)
+    if (sub === 'decreasing') return 'danger'
+    if (sub === 'paused') return 'warning'
+    if (sub === 'increasing') return 'success'
+    return 'primary'
+  }
+  return 'info'
+}
+
+/** 复合组子类型：按子组与主组重量比较推断 paused / decreasing / increasing / mixed */
+function compositeSubType(stages) {
+  if (!stages || stages.length < 2) return null
+  const main = Number(stages[0]?.weight) || 0
+  let first = null
+  for (let i = 1; i < stages.length; i++) {
+    const w = Number(stages[i]?.weight) || 0
+    const t = w === main ? 'paused' : w < main ? 'decreasing' : 'increasing'
+    if (first === null) first = t
+    else if (first !== t) return 'mixed'
+  }
+  return first
+}
+
+/** 单组的分段列表：优先 stages，旧格式（无 stages）退回 input 解析出的单段 */
+function entryStages(entry) {
+  if (entry?.stages?.length) return entry.stages
+  return [{ reps: entry?.reps, weight: entry?.weight, total: entry?.total }]
+}
+
+/** 单段显示文本：适配自重 / 辅助 / 负重模式 */
+function stageText(entry, st) {
+  const bw = entry?.bwMode
+  if (bw === 'bodyweight') return `${st.reps ?? '-'}次`
+  if (bw === 'assisted') return `${st.reps ?? '-'}次(-${formatWeight(st.weight)}kg)`
+  if (bw === 'weighted') return `${st.reps ?? '-'}次(+${formatWeight(st.weight)}kg)`
+  const w = Number(st?.weight)
+  if (w && w > 0) return `${st.reps ?? '-'}×${formatWeight(w)}kg`
+  return `${st.reps ?? '-'}次`
+}
+
+/** 重量数字格式化：去多余小数 0 */
+function formatWeight(w) {
+  const n = Number(w)
+  if (!n && n !== 0) return '-'
+  if (Number.isInteger(n)) return String(n)
+  return String(Math.round(n * 100) / 100)
+}
+
+/** 后端时间字符串（如 2026-10-21T08:30:00）截取到分钟展示 */
 function formatTime(t) {
   return t?.replace('T', ' ').slice(0, 16) || '-'
 }
 
+/** 训练容量数字格式化：整数千分位，小数保留1位 */
 function formatVolume(v) {
   if (v == null) return '0'
   const n = Number(v)
@@ -390,6 +510,7 @@ function formatVolume(v) {
   return n.toFixed(1)
 }
 
+/** 文件大小格式化：字节 -> KB / MB */
 function formatSize(b) {
   const n = Number(b)
   if (!n || isNaN(n)) return '-'
@@ -398,6 +519,7 @@ function formatSize(b) {
   return kb.toFixed(2) + ' KB'
 }
 
+/** 备份时间是毫秒时间戳，转成 yyyy-MM-dd HH:mm:ss */
 function formatBackupTime(ts) {
   if (!ts) return '-'
   const d = new Date(Number(ts))
@@ -405,6 +527,7 @@ function formatBackupTime(ts) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
 
+/** 备份类型文案兼容：后端可能传数字 1/2 或字符串 full/incremental/template_export */
 function backupTypeText(type) {
   if (type === 'full' || type === 1) return '全量'
   if (type === 'incremental' || type === 2) return '增量'
@@ -412,15 +535,18 @@ function backupTypeText(type) {
   return type || '-'
 }
 
+/** 备份类型 -> el-tag 主题色（与文案对应） */
 function backupTypeTagType(type) {
   if (type === 'full' || type === 1) return 'primary'
   if (type === 'incremental' || type === 2) return 'warning'
   return 'info'
 }
 
+/** 拉取备份分页列表：GET /admin/backup/list，结果写入 tableData/total；错误提示由 request 拦截器统一弹 */
 async function fetchList() {
   loading.value = true
   try {
+    // 把当前筛选+分页参数整体透传，后端返回 IPage{ records, total }
     const res = await getBackupList({ ...query })
     tableData.value = res?.records || []
     total.value = res?.total || 0
@@ -431,11 +557,13 @@ async function fetchList() {
   }
 }
 
+/** 搜索/重置后触发：回到第 1 页再查（避免停留在超出范围的页码） */
 function handleSearch() {
   query.page = 1
   fetchList()
 }
 
+/** 清空用户ID与文件名条件，恢复默认每页10条后重新查询 */
 function handleReset() {
   query.userId = undefined
   query.keyword = ''
@@ -444,6 +572,7 @@ function handleReset() {
   fetchList()
 }
 
+/** 删除备份：先弹确认框（不可恢复），确认后 DELETE /admin/backup/{id}，成功刷新列表 */
 async function handleDelete(row) {
   try {
     await ElMessageBox.confirm(`确定删除备份「${row.fileName || row.id}」吗？此操作不可恢复。`, '提示', {
@@ -453,19 +582,21 @@ async function handleDelete(row) {
     ElMessage.success('已删除')
     fetchList()
   } catch (e) {
+    // 用户点取消（'cancel'）直接静默返回，不报错
     if (e === 'cancel' || e?.toString?.().includes('cancel')) return
   }
 }
 
-/** 预览备份 */
+/** 预览备份：打开弹窗并拉取完整备份数据 GET /admin/backup/{id}/preview；
+ *  每次打开都重置 Tab、清空旧数据、收起所有已展开的组明细，避免串数据 */
 async function handlePreviewBackup(row) {
   currentBackupRow.value = row
   previewDialogVisible.value = true
   previewLoading.value = true
   activeTab.value = 'overview'
   previewData.value = {}
-  // 重置展开状态
-  Object.keys(expandedActions).forEach(k => delete expandedActions[k])
+  // 重置展开状态（互斥：关闭所有动作的展开）
+  expandedKey.value = null
   try {
     const res = await getBackupPreview(row.id)
     previewData.value = res || {}
@@ -476,7 +607,7 @@ async function handlePreviewBackup(row) {
   }
 }
 
-/** 下载完整备份（从列表按钮） */
+/** 下载完整备份（列表行按钮）：GET /admin/backup/{id}/download 返回二进制流，转成本地文件保存 */
 async function handleDownloadBackup(row) {
   if (!row?.id) return
   try {
@@ -488,13 +619,13 @@ async function handleDownloadBackup(row) {
   }
 }
 
-/** 从预览弹窗下载完整备份 */
+/** 从预览弹窗底部"下载完整备份"按钮触发：复用列表行的下载逻辑，对象取当前预览行 */
 async function handleDownloadFromPreview() {
   if (!currentBackupRow.value) return
   await handleDownloadBackup(currentBackupRow.value)
 }
 
-/** 下载 blob 文件 */
+/** 浏览器端保存 blob：创建临时 <a download> 点击触发，用完即回收 ObjectURL 防内存泄漏 */
 function downloadBlob(blob, filename) {
   const url = window.URL.createObjectURL(new Blob([blob]))
   const link = document.createElement('a')
@@ -506,6 +637,7 @@ function downloadBlob(blob, filename) {
   window.URL.revokeObjectURL(url)
 }
 
+// 页面首次挂载即加载第一页备份列表
 onMounted(fetchList)
 </script>
 
@@ -807,11 +939,12 @@ onMounted(fetchList)
 
 .detail-row {
   display: grid;
-  grid-template-columns: 50px 1fr 1fr 1fr;
+  grid-template-columns: 44px 84px 1fr 84px;
   gap: 8px;
   padding: 6px 8px;
   font-size: 12px;
   border-bottom: 1px solid var(--glass-border-soft);
+  align-items: center;
 }
 
 .detail-row:last-child {
@@ -830,17 +963,50 @@ onMounted(fetchList)
   color: var(--glass-text-muted);
 }
 
-.detail-col-weight,
-.detail-col-reps,
 .detail-col-total {
   text-align: right;
   color: var(--glass-text);
 }
 
-.detail-header .detail-col-weight,
-.detail-header .detail-col-reps,
 .detail-header .detail-col-total {
   color: var(--glass-text-secondary);
+}
+
+.detail-header .detail-col-stages {
+  color: var(--glass-text-secondary);
+}
+
+.type-empty {
+  color: var(--glass-text-muted);
+}
+
+/* 组内分段：多段（暂停/递减/复合）水平排列 */
+.detail-col-stages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.stage-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 2px 8px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--glass-border-soft);
+  border-radius: 12px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.stage-text {
+  color: var(--glass-text);
+}
+
+.stage-total {
+  color: var(--glass-text-muted);
+  font-size: 11px;
 }
 
 /* --- 动作库 Tab --- */

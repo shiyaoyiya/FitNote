@@ -1,6 +1,21 @@
+<!--
+ * ============================================================
+ * 页面：C 端用户列表（小程序注册用户管理）
+ * 路由：/user/list（后端菜单表下发，侧边栏"用户管理 → 用户列表"）
+ * 职责：分页查看小程序端注册用户；支持按用户名/昵称、正常/封禁状态筛选；
+ *       展示用户的登录方式(账号密码/微信)、性别、累计训练天数与训练容量；
+ *       操作列支持：跳转用户画像详情页、封禁/解封。
+ * 数据流：
+ *   GET /admin/user/list          分页查询用户（keyword/status/page/size）
+ *   PUT /admin/user/{id}/ban      封禁用户
+ *   PUT /admin/user/{id}/unban    解封用户
+ *   详情跳转：router.push('/user/detail?id=xx')，该路由在 permission store 中硬编码补充（不在菜单树）。
+ *   封禁按钮显隐受 v-hasPerm="'user:status'" 控制。
+ * ============================================================
+ -->
 <template>
   <div class="page-wrap">
-    <!-- 搜索栏 -->
+    <!-- 搜索栏：关键词 + 状态筛选 -->
     <el-card shadow="never" class="search-bar glass-card">
       <el-form :inline="true" :model="query" @submit.prevent>
         <el-form-item label="关键词">
@@ -27,7 +42,8 @@
       </el-form>
     </el-card>
 
-    <!-- 表格 -->
+    <!-- 用户表格：登录方式/性别/状态用不同色 tag；训练容量做千分位格式化；
+         操作列固定右侧，封禁/解封按钮根据当前 status 二选一显示 -->
     <el-card shadow="never" class="table-card glass-card glass-loading">
       <el-table
         v-loading="loading"
@@ -119,12 +135,14 @@
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search, Refresh } from '@element-plus/icons-vue'
+// 用户列表/封禁/解封接口（@/api/user.js）
 import { getUserList, banUser, unbanUser } from '@/api/user'
 
 const loading = ref(false)
 const tableData = ref([])
 const total = ref(0)
 
+// 查询条件：keyword 用户名/昵称模糊；status 1正常/0封禁/undefined全部
 const query = reactive({
   keyword: '',
   status: undefined,
@@ -132,15 +150,18 @@ const query = reactive({
   size: 10
 })
 
+/** 后端返回的时间是 ISO 'yyyy-MM-ddTHH:mm:ss'，这里把 T 换成空格并截断到分钟 */
 function formatTime(t) {
   return t?.replace('T', ' ').slice(0, 16) || '-'
 }
 
+/** 训练容量(kg)千分位格式化；非法值显示 '0' */
 function formatVolume(v) {
   if (v === null || v === undefined || isNaN(Number(v))) return '0'
   return Number(v).toLocaleString()
 }
 
+// 性别字典：1男/2女/其他未知
 function genderText(g) {
   if (g === 1) return '男'
   if (g === 2) return '女'
@@ -152,6 +173,7 @@ function genderTagType(g) {
   return 'default'
 }
 
+/** 拉取用户分页：GET /admin/user/list */
 async function fetchList() {
   loading.value = true
   try {
@@ -178,6 +200,7 @@ function handleReset() {
   fetchList()
 }
 
+/** 封禁用户：PUT /admin/user/{id}/ban，取消确认时静默忽略 */
 async function handleBan(row) {
   try {
     await ElMessageBox.confirm(`确定封禁用户「${row.username || row.nickname || row.id}」吗？`, '提示', {
@@ -187,10 +210,12 @@ async function handleBan(row) {
     ElMessage.success('已封禁')
     fetchList()
   } catch (e) {
+    // 用户点取消（ElMessageBox reject 'cancel'），不弹错误提示
     if (e === 'cancel' || e?.toString?.().includes('cancel')) return
   }
 }
 
+/** 解封用户：PUT /admin/user/{id}/unban */
 async function handleUnban(row) {
   try {
     await ElMessageBox.confirm(`确定解封用户「${row.username || row.nickname || row.id}」吗？`, '提示', {

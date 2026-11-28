@@ -1,3 +1,18 @@
+<!--
+  页面：训练日详情 / 当日训练录入页
+  路由：/pages/index/day（首页日历点日期、"今日训练"按钮、分化计划自动跳转均带 ?date=YYYY-MM-DD[&tpl=模板名] 进入）
+  职责：
+    1. 选定当天训练模板（TemplateSelector），按模板动作顺序渲染 ActionCard 列表
+    2. 逐组录入重量×次数（buildEntry），实时与该动作上一次训练做"进步/退步/持平"对比（diffs）
+    3. 组间休息计时器（TimerModal）、自动填充上次数据、自动开计时、按部位分时长
+    4. 支持导入外部训练记录（dataMerger 模糊匹配动作名）、导出当日文本到剪贴板
+  数据流：
+    - 读取：dayDataCacheStore.getDayData(date) → 本地 storage 键 fitness_daydata_<date>，结构 { templates:{}, actions:{}, entries:{}, isRestDay }
+    - 写入：每次录入/删除后 saveEntryToStorage → debounce 200ms → saveDayData 回写 storage + 内存缓存
+    - 对比：batchGetLatestRecords 扫描历史 fitness_daydata_* 找该动作最近一次记录
+    - 保存时机：onHide（App 切后台）自动 saveAllDay(true) 静默保存，无需手动点保存按钮
+  说明：本页全部数据存本地 storage，不直连后端；云开发/服务器模式仅影响账号与备份，不影响当日录入。
+-->
 <template>
   <view class="container"
     :class="{ dark: settingsStore.isDarkMode, light: !settingsStore.isDarkMode, 'liquid-glass': settingsStore.liquidGlassEnabled }">
@@ -117,25 +132,30 @@
     },
     data() {
       return {
+        // 五个 Pinia store：模板库 / 当日数据缓存索引 / 动作库 / 当日设置 / 用户资料
         templateStore: useTemplateStore(),
         dayDataCacheStore: useDayDataCacheStore(),
         actionStore: useActionStore(),
         settingsStore: useDaySettingsStore(),
+        // 当前日期 YYYY-MM-DD，来自路由参数
         date: '',
         DAYDATA_PREFIX: 'fitness_daydata_',
         templates: [],
-        // 页面状态
+        // ===== 页面状态机 =====
+        // showChooseTpl=true 时显示模板选择弹窗；contentReady=false 时动作列表先隐藏避免渲染抖动
         showChooseTpl: true,
         contentReady: false,
         isRestDay: false,
         restReasonStored: '',
+        // 本次选定的模板名/颜色
         chosenTplName: '',
         chosenTplColor: '',
+        // 当天动作名列表（动作卡片顺序）、每动作的组数记录、与上次对比结果
         chosenActions: [],
         actionEntries: [],
         diffs: [],
         availableActionNames: [],
-        // 弹窗状态
+        // ===== 弹窗/计时器状态 =====
         showTimer: false,
         timerDuration: 180,
         lastManualTimerDuration: null,
@@ -149,15 +169,19 @@
           actionIdx: -1,
           entryIdx: -1
         },
-        // 差异缓存
+        // ===== 差异/防抖缓存 =====
+        // 每个动作最近一次历史记录缓存，避免每次录入都全量扫描 storage
         actionLatestRecordCache: {},
+        // 三个防抖 timer：差异重算 300ms、单条保存 200ms、数据加载 50ms
         calcDiffTimer: null,
         saveTimer: null,
         loadTimer: null,
+        // 从首页分化计划带过来的待应用模板名（进入时自动套用）
         pendingTplName: '',
       }
     },
     computed: {
+      /** 传给 DaySettings 弹窗的当前设置快照（拆开 settingsStore 字段避免整对象响应式透传） */
       settingsState() {
         return {
           autoStartTimer: this.settingsStore.autoStartTimer,
@@ -168,6 +192,7 @@
           lightTimerDuration: this.settingsStore.lightTimerDuration,
         }
       },
+      /** 计时器弹窗的快捷预设：胸背腿用长时长、肩手用短时长，mm:ss 显示 */
       quickTimerSettings() {
         const fmt = (s) => {
           const m = Math.floor(s / 60)
@@ -194,13 +219,16 @@
         title: '加载中...',
         mask: true
       })
+      // 加载当日数据索引（fitness_daydata_* 键的内存索引，加速历史扫描）
       this.dayDataCacheStore.loadIndex()
       this.settingsStore.load()
+      // 路由参数 ?date=YYYY-MM-DD 决定看哪一天；缺省则今天
       if (options.date) {
         this.date = options.date
       } else {
         this.date = formatDate(new Date())
       }
+      // 路由参数 ?tpl=模板名：首页分化计划点进来时自动套用该模板
       if (options.tpl) {
         this.pendingTplName = decodeURIComponent(options.tpl)
       }
@@ -211,12 +239,12 @@
       this.loadDayData()
       useUserProfileStore().load()
 
-      // 监听数据更新事件
+      // 监听数据更新事件（其他页面改完当天数据后触发本页重载）
       uni.$on('day-data-updated', () => {
         this.loadDayData()
       })
 
-      // 监听备份恢复事件，重新加载缓存和历史对比
+      // 监听备份恢复事件：备份恢复会重写 storage，需要重建索引并清缓存后重读
       uni.$on('backup-restored', () => {
         this.dayDataCacheStore.buildIndex()
         this.dayDataCacheStore.clearCache()
@@ -232,11 +260,12 @@
       uni.$off('backup-restored')
     },
     onShow() {
+      // 从"管理动作"页跳回时，若有新的动作排序，应用之
       this.checkPendingManageActions()
       if (!this.showChooseTpl) this.loadDayData()
     },
     onHide() {
-      // App 切后台时：
+      // App 切后台/跳走时：
       // 1) 自动保存当日训练数据（原保存按钮已移除，改为离开页面自动保存）
       this.saveAllDay(true)
     },
@@ -285,10 +314,18 @@
       },
 
       /* ========== 数据加载 ========== */
+      /** 50ms 防抖后再真正加载，避免 onShow/onLoad 连续触发导致重复渲染 */
       loadDayData() {
         if (this.loadTimer) clearTimeout(this.loadTimer)
         this.loadTimer = setTimeout(() => this._loadDayData(), 50)
       },
+      /**
+       * 真正加载当日数据并组装动作卡片列表：
+       * 1) 读 storage fitness_daydata_<date> → 拆 templates/actions/entries/isRestDay
+       * 2) 无模板且非休息日 → 弹 TemplateSelector 让用户选模板（或自动套用 ?tpl 参数）
+       * 3) 有模板 → 取最后一个模板名，按模板 actions 顺序 + 当天 actionOrder（用户可能重排过）渲染动作
+       * 4) entries 为空时按模板 actionSets[name] 生成占位符（默认 4 组），needSave 时回写 storage
+       */
       _loadDayData() {
         uni.setNavigationBarTitle({
           title: this.date.replace(/-/g, '/')
@@ -377,6 +414,7 @@
       },
 
       /* ========== 差异计算 ========== */
+      /** 全量重算每个动作与"上一次训练"的容量差：+kg / -kg / 持平 / 无历史记录 */
       calcAllDiffs() {
         if (!this.chosenActions || this.chosenActions.length === 0) return
         const todayDateStr = this.formatDateStr(new Date(this.date))
@@ -444,6 +482,13 @@
       },
 
       /* ========== 数据保存 ========== */
+      /**
+       * 保存单个动作的一组记录到 storage：
+       * 1) 读当天 dayData → 覆盖 entries[actName]、actions[actName]=总重量
+       * 2) 回写模板维度的 actionWeights[actName] 与模板 totalWeight（=所有动作容量之和）
+       * 3) delete 该动作的历史缓存后重查最近记录，刷新"对比上次"
+       * 注意：这里用 this.date 还是 todayDateStr？—— 单条录入场景下看的就是当天，二者一致
+       */
       saveEntryToStorage(idx) {
         const actName = this.chosenActions[idx]
         const todayDateStr = this.formatDateStr(new Date(this.date))
@@ -492,6 +537,13 @@
         const action = this.actionStore.getActionByName(actName)
         return action ? action.bodyweightMode : false
       },
+      /**
+       * ActionCard 提交一组记录后的统一入口：
+       * 1) buildEntry 按动作类型（双侧/单侧/自重）构造 entry 对象
+       * 2) 优先替换占位符（第一次录数据时），否则 append 到末尾
+       * 3) 立即写 storage + 重算该动作对比
+       * 4) 若开了自动开计时，按动作部位选胸背腿长计时 / 肩手短计时
+       */
       onConfirmEntry(idx, {
         type,
         stages,
@@ -650,6 +702,14 @@
       },
 
       /* ========== 模板选择事件 ========== */
+      /**
+       * 用户在 TemplateSelector 选定训练模板后：
+       * - 动作顺序：优先用当天已有的 actionOrder（用户之前重排过），否则用模板默认 actions
+       * - 组数：按模板 actionSets[动作名] 取每个动作的目标组数（默认 4 组）
+       * - 若开了"自动填充上次数据"：把该动作上一次训练的记录 normalized 后填充到对应组数，不足补占位符
+       * - 否则：全部生成空占位符，等待用户录入
+       * 最后 saveDayData 落盘并刷新对比
+       */
       onSelectTemplate(name) {
         const idx = this.templates.findIndex(t => t.name === name)
         if (idx === -1) return
@@ -950,10 +1010,12 @@
       },
 
       /* ========== 导入数据 ========== */
+      /** 打开导入弹窗（从设置组件里进入，允许从其他 App 文本/表格粘贴过来） */
       onImportData() {
         this.showImportModal = true
       },
 
+      /** 构建动作元数据映射（单侧/自重标志），保证导入容量与手动录入口径一致 */
       getActionMetaMap() {
         // 构建动作元数据映射（单侧/自重标志），保证导入容量与手动录入口径一致
         const actionMeta = {}
@@ -966,6 +1028,12 @@
         return actionMeta
       },
 
+      /**
+       * 导入确认：把外部粘贴的训练记录合并进当天
+       * 流程：mergeImportData 做动作名模糊匹配（如"卧推"↔"杠铃卧推"）→
+       *      多义匹配时弹 ActionSheet 让用户逐个选 → 发现库外新动作时询问是否加进模板 →
+       *      applyMergedData 用导入数据填充占位符（不覆盖已录数据）
+       */
       onImportConfirm(importedData) {
         this.showImportModal = false
 
@@ -1140,6 +1208,10 @@
         })
       },
 
+      /**
+       * 保存当日所有动作到 storage + 刷新模板 totalWeight
+       * silent=true 时为 onHide 自动保存，不弹 toast；手动触发时震动+提示
+       */
       saveAllDay(silent = false) {
         // 保存当日所有动作到存储 + 训练通知（silent=true 时为自动保存，不提示）
         const today = this.date

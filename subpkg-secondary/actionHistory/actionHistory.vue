@@ -1,6 +1,20 @@
+<!--
+ * ============================================================
+ * 页面：动作历史（单个动作的历次训练记录 + 重量趋势图）
+ * 路由：/subpkg-secondary/actionHistory/actionHistory
+ *       入口：动作库 / 训练日页点击某个动作名 navigateTo 进入，
+ *       URL 参数 options.action 为动作名（encodeURIComponent 编码）
+ * 职责：展示某动作每次训练的逐组重量/次数、当日总容量、与上一次的增减；
+ *       顶部固定重量趋势折线图；支持长按多选并复制历史到剪贴板、
+ *       顶部直接重命名动作名（同步到全局动作库）。
+ * 数据流：纯本地，不依赖后端 —— 扫描本地 storage 中全部
+ *        fitness_daydata_YYYY-MM-DD 键，取出该动作名下的 entries 聚合；
+ *        改名走 pinia actionStore.renameAction（同步改写所有训练日数据里的动作名）。
+ * ============================================================
+ -->
 <template>
   <view class="container" :class="{ dark: daySettingsStore.isDarkMode, light: !daySettingsStore.isDarkMode }">
-    <!-- 顶部改名输入框 -->
+    <!-- 顶部改名输入框：失焦时触发 onNameBlur，调用 actionStore 全局改名 -->
     <view class="header-fixed">
       <span class="text">重命名：</span>
       <input v-model="actionName" @blur="onNameBlur(actionName)" class="action-name-input" />
@@ -96,20 +110,24 @@
     },
     data() {
       return {
-        daySettingsStore: useDaySettingsStore(),
+        daySettingsStore: useDaySettingsStore(), // 主题 store（深色/浅色模式）
+        // 动作名：当前显示名 / 进入页时的原始名（用于判断是否真的改了名）
         actionName: '',
         originalName: '',
+        // 分页列表：historyItems（展示用）/ actionEntries（每组明细）是 allHist/allEnts 的前 displayCount 条切片
         historyItems: [],
         actionEntries: [],
-        allHist: [],
-        allEnts: [],
-        allRecs: [],
-        displayCount: 10,
+        allHist: [],   // 全部历史（日期降序）：{ displayDate, totalToday, diffValue }
+        allEnts: [],   // 全部历史对应的逐组原始 entries
+        allRecs: [],   // 全部历史的原始记录（含 dateStr/totalToday/details），供图表计算
+        displayCount: 10, // 分页：每次加载 10 条
         loadingMore: false,
-        DAYDATA_PREFIX: 'fitness_daydata_',
-        chartData: [],
+        DAYDATA_PREFIX: 'fitness_daydata_', // 本地训练日数据 storage 键前缀（与 dayData store 一致）
+        chartData: [], // 趋势图数据：每日 { date, maxWeight, maxReps, maxVolume }（日期升序）
+        // 长按多选模式
         isSelectMode: false,
         selectedIndices: new Set(),
+        // 长按手势识别：400ms 内未移动则判定为长按进入选择模式
         touchStartTime: 0,
         touchStartPos: null,
         touchMoved: false,
@@ -118,15 +136,18 @@
     },
 
     computed: {
+      /** 是否已全选：选中条数等于当前展示条数 */
       isAllSelected() {
         return this.historyItems.length > 0 && this.selectedIndices.size === this.historyItems.length
       },
+      /** 是否徒手动作（bodyweightMode）：徒手动作显示"总次数"而非"总重 kg" */
       isBodyweightAction() {
         const action = this.actStore ? this.actStore.getActionByName(this.actionName) : null
         return action ? action.bodyweightMode : false
       },
     },
 
+    /** 页面加载：从 URL 参数取动作名、设置导航栏标题、初始化动作库 store */
     onLoad(options) {
       this.daySettingsStore.load()
       if (options.action) {
@@ -143,6 +164,7 @@
       this.actStore.load()
     },
 
+    /** 首次挂载：扫描本地训练日数据，构建该动作的历史列表与趋势图 */
     mounted() {
       // 加载数据
       this.buildActionHistory()
@@ -295,7 +317,7 @@
         return `(${sign}${item.diffValue}${isBW ? '' : 'kg'})`
       },
 
-      /** 改名后的处理 */
+      /** 改名后的处理：调用 pinia 全局改名（改写所有训练日数据里的动作名），再重建历史 */
       onNameBlur(newNameRaw) {
         const newName = newNameRaw.trim()
         const oldName = this.originalName.trim()
@@ -313,7 +335,13 @@
         this.buildActionHistory()
       },
 
-      /** 修改后的构造历史逻辑 - 最新的在顶部 */
+      /**
+       * 构建该动作的全部历史（核心）：
+       * 1) 遍历本地 storage 所有 fitness_daydata_* 键，取出该动作名下 entries；
+       * 2) 跳过占位组（isPlaceholder），累加当日总容量；
+       * 3) 按日期降序（最新在上），并计算每条相对上一次（更旧一条）的容量增减 diffValue；
+       * 4) 切片分页 + 触发趋势图数据构建。
+       */
       buildActionHistory() {
         let info = {}
         try {
@@ -326,34 +354,39 @@
           return
         }
         const allKeys = Array.isArray(info.keys) ? info.keys : []
+        // 只挑出训练日数据键
         const dayKeys = allKeys.filter(k => k.startsWith(this.DAYDATA_PREFIX))
 
         const recs = []
         dayKeys.forEach(fullKey => {
+          // 键名 fitness_daydata_YYYY-MM-DD → 还原日期串
           const dateStr = fullKey.replace(this.DAYDATA_PREFIX, '')
           const dd = uni.getStorageSync(fullKey) || {}
+          // 取该训练日里本动作的全部组记录
           const arr = Array.isArray(dd.entries?.[this.actionName]) ?
             dd.entries[this.actionName] : []
+          // 过滤掉占位空组，只保留真实做过的组
           const realEntries = Array.isArray(arr) ? arr.filter(e => !e.isPlaceholder) : []
           if (realEntries.length > 0) {
             recs.push({
               dateStr,
+              // 当日总容量 = 所有真实组 total 之和（保留两位小数）
               totalToday: Math.round(realEntries.reduce((s, e) => s + e.total, 0) * 100) / 100,
               details: arr,
             })
           }
         })
 
-        // 将排序改为降序，最新的在顶部
+        // 按日期降序，最新训练日排在最前
         recs.sort((a, b) => b.dateStr.localeCompare(a.dateStr))
 
         const hist = []
         const ents = []
         recs.forEach((r, i) => {
           const parts = r.dateStr.split('-')
-          // 修改这里：计算差值
+          // 与"上一次训练"（数组中 i+1 即更旧的一条）比较得到容量增减
           let diffValue = 0
-          if (i < recs.length - 1) { // 如果不是最后一条（最早的记录）
+          if (i < recs.length - 1) { // 最早一条没有更旧记录，不计算差值
             // 当前记录（较新的日期）减去下一条记录（较旧的日期）
             diffValue = Math.round((r.totalToday - recs[i + 1].totalToday) * 100) / 100
           }
@@ -374,14 +407,14 @@
         this.buildChartData()
       },
 
-      /** 更新显示数据 */
+      /** 分页切片：只展示前 displayCount 条，其余随"上滑加载更多"逐步放出 */
       updateDisplayData() {
         const count = Math.min(this.displayCount, this.allHist.length)
         this.historyItems = this.allHist.slice(0, count)
         this.actionEntries = this.allEnts.slice(0, count)
       },
 
-      /** 加载更多 */
+      /** 触底加载更多：每次多放 10 条，200ms 防抖模拟加载态 */
       loadMore() {
         if (this.loadingMore || this.historyItems.length >= this.allHist.length) {
           return
@@ -394,7 +427,11 @@
         }, 200)
       },
 
-      /** 构建图表数据：每天该动作总容量和最大重量 */
+      /**
+       * 构建趋势折线图数据：遍历每次训练，逐组累加
+       * 当日总容量(Σ weight×reps)、当日最大重量及其对应次数；
+       * 最终按日期升序排列（图表横轴从左到右时间推进）。
+       */
       buildChartData() {
         const data = []
         for (const rec of this.allRecs) {
@@ -402,6 +439,7 @@
           let maxRepsAtMaxWeight = 0
           let totalVolume = 0
           for (const entry of rec.details) {
+            // 兼容旧版组结构：normalizeEntry 归一化出 stages（每阶段重量×次数）
             const normalized = normalizeEntry(entry)
             const stages = normalized ? normalized.stages : []
             for (const stage of stages) {
@@ -421,11 +459,12 @@
             maxVolume: totalVolume,
           })
         }
-        // 按日期升序排列
+        // 图表横轴需时间升序，故此处反转排序
         data.sort((a, b) => a.date.localeCompare(b.date))
         this.chartData = data
       },
 
+      /** 趋势图切换时间范围（近 N 次）：当前由图表组件内部自处理筛选，页面预留扩展点 */
       onChartRangeChange(range) {
         // 图表组件内部自行处理筛选，这里可按需扩展
       },

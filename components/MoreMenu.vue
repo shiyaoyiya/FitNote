@@ -120,7 +120,9 @@
           // 未登录时不显示头像
           const user = me()
           if (!user) return ''
-          const url = user.avatarUrl || ''
+          // 头像 URL 为空（如数据库字段丢失/被清空）时回退到本地缓存过的 URL，
+          // 保证本地 base64 兜底仍可显示
+          const url = user.avatarUrl || getCachedAvatarUrl() || ''
           if (!url) return ''
           // 先尝试获取缓存的图片base64
           const cachedImage = getCachedAvatarImage(url)
