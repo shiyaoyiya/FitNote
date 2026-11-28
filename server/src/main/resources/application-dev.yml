@@ -1,0 +1,16 @@
+# ============================================================
+# FitNote 开发环境专属配置
+# 激活方式：--spring.profiles.active=dev（或 SPRING_PROFILES_ACTIVE=dev）
+# 说明：开发环境使用本机 MySQL，SQL 日志输出到控制台便于调试。
+#       公共配置（application.yml）中的默认值即开发环境取值，本文件
+#       仅显式声明环境差异项，方便多环境对比与切换。
+# ============================================================
+spring:
+  datasource:
+    url: jdbc:mysql://localhost:3306/fitnote?useUnicode=true&characterEncoding=utf-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&allowMultiQueries=true
+    username: root
+    password: "123456"
+
+logging:
+  level:
+    com.fitnote.mapper: debug
