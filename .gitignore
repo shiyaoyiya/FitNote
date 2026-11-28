@@ -21,6 +21,10 @@ server/target/
 
 # 运行时数据
 data/backups/
+server/data/*.log
+
+# 生产环境配置不入库（数据库密码等经环境变量注入）
+server/src/main/resources/application-prod.yml
 
 # 临时文件
 ~$*.docx
@@ -29,6 +33,5 @@ data/backups/
 # python
 *.pyc
 
-data/avatars/
-server/data/avatars/
+# 头像文件随项目保存（避免换环境后 DB 指向的文件丢失导致头像 404）
 server/data/backups/

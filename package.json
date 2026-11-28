@@ -1,6 +1,6 @@
 {
   "name": "fitnote",
-  "version": "2.5.6",
+  "version": "2.5.8",
   "scripts": {
     "test": "vitest run",
     "dev:h5": "cross-env UNI_INPUT_DIR=. uni",

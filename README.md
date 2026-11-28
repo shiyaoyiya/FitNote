@@ -1,7 +1,7 @@
 # FitNote 健身记录小程序
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-2.5.6-blue?style=flat-square" alt="version">
+  <img src="https://img.shields.io/badge/version-2.5.8-blue?style=flat-square" alt="version">
   <img src="https://img.shields.io/badge/uni--app-v3-4fc08d?style=flat-square" alt="uni-app">
   <img src="https://img.shields.io/badge/Vue-3.x-4fc08d?style=flat-square" alt="Vue">
   <img src="https://img.shields.io/badge/Pinia-v3-f7d336?style=flat-square" alt="Pinia">
@@ -384,7 +384,20 @@ npm run build
 
 ## 版本历史
 
-### v2.5.6 (当前版本)
+### v2.5.8 (当前版本)
+- 管理后台备份列表：支持在线预览备份完整内容（概览/模板/每日训练/动作库/纪念日五个 Tab）、下载原始 JSON、逻辑删除
+- 服务端备份：新增「文件缺失」记录的惰性自愈（自动逻辑删除悬空备份，避免列表出现失效条目），备份内容按训练阶段归组展示
+- 备份导出：过滤模板预置但未填写的空槽位与空动作，备份文件不再夹带空组
+- 头像缓存：本地 base64 兜底加上限（约 600KB）与最多 5 张的 LRU 淘汰，超限不缓存，避免撑爆 storage
+- 页面文档：约 25 个页面/组件补齐文件头说明（职责、路由、数据流）
+- 仓库：头像文件随项目保存，运行时日志与生产环境配置不入库
+
+> 服务端与管理后台的备份相关改动在 10-25 完成，晚于 2.5.8 出包时间，下次打包一并生效。
+
+### v2.5.7
+- 10 月 17 日出包的过渡版本，功能与 2.5.8 基本一致（两个安装包内前端主包仅差约 275 字节，差异为压缩器变量重命名）
+
+### v2.5.6
 - 身体数据页：体重趋势折线图新增十字准星交互（手指滑动显示跟随虚线 + 数值气泡），支持补录历史日期体重
 - 训练统计：新增基线设置，优化部位统计与训练概览
 - 重构模板管理：合并模板广场与模板管理入口
