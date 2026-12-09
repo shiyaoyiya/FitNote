@@ -160,14 +160,18 @@ export function updateMyProfile(patch) {
 /**
  * 绑定 / 更换邮箱（需登录）
  * 后端只回传脱敏邮箱（1*********@qq.com）
- * @param {string} email 完整邮箱地址
+ * 已绑定过邮箱时属于换绑，必须同时传原绑定邮箱 oldEmail 验证身份。
+ * @param {string} email 新邮箱（完整地址）
+ * @param {string} [oldEmail] 原绑定邮箱（完整地址，换绑时必填）
  */
-export function bindEmail(email) {
+export function bindEmail(email, oldEmail) {
+  const data = { email }
+  if (oldEmail) data.oldEmail = oldEmail
   return request({
     url: '/api/user/email',
     method: 'POST',
     auth: true,
-    data: { email },
+    data,
   })
 }
 

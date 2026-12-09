@@ -127,6 +127,7 @@ public class UserProfileController {
     /**
      * 绑定 / 更换邮箱。
      * 要求格式合法（DTO 上 @Email + EmailUtils 双重校验），且不能与其他账号重复。
+     * 账号已绑定邮箱时属于"换绑"，必须先输入原绑定邮箱通过身份验证，否则任何人都能改绑。
      * 绑定成功后接口只返回脱敏串（1*********@qq.com），完整邮箱不再下发。
      */
     @PostMapping("/email")
@@ -140,6 +141,21 @@ public class UserProfileController {
         if (!EmailUtils.isValid(email)) {
             throw new BusinessException(ResultCode.BAD_REQUEST, "邮箱格式不正确");
         }
+
+        // 换绑：已有邮箱时必须验证原邮箱，避免邮箱被他人随意改走
+        if (!EmailUtils.isBlank(u.getEmail())) {
+            String oldEmail = EmailUtils.normalize(dto.getOldEmail());
+            if (EmailUtils.isBlank(oldEmail)) {
+                throw new BusinessException(ResultCode.BAD_REQUEST, "请输入当前绑定的完整邮箱以验证身份");
+            }
+            if (!EmailUtils.matches(oldEmail, u.getEmail())) {
+                throw new BusinessException(ResultCode.BAD_REQUEST, "原邮箱不正确，请输入完整的当前绑定邮箱");
+            }
+            if (EmailUtils.matches(email, u.getEmail())) {
+                throw new BusinessException(ResultCode.BAD_REQUEST, "新邮箱与当前绑定邮箱相同");
+            }
+        }
+
         // 同一邮箱只能绑定一个账号
         SysUser exists = userMapper.selectOne(new LambdaQueryWrapper<SysUser>()
                 .eq(SysUser::getEmail, email)
