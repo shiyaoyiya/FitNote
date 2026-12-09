@@ -128,6 +128,34 @@
     getCompositeType,
   } from '@/utils/dayHelper.js'
 
+  // 卡片展开态的本地缓存：整页有 N 张卡片时，原来每张卡片 created() 都同步读一次 storage、
+  // 每次展开/收起都同步读写一次 storage（都在主线程上）。改成模块级内存缓存 + 防抖落盘：
+  // 读只读一次，写合并成 300ms 一次。
+  const EXPANDED_KEY = 'fitness_card_expanded'
+  const EXPANDED_FLUSH_MS = 300
+  let expandedCache = null
+  let expandedFlushTimer = null
+
+  function getExpandedMap() {
+    if (expandedCache) return expandedCache
+    try {
+      expandedCache = uni.getStorageSync(EXPANDED_KEY) || {}
+    } catch (e) {
+      expandedCache = {}
+    }
+    return expandedCache
+  }
+
+  function scheduleFlushExpanded() {
+    if (expandedFlushTimer) return
+    expandedFlushTimer = setTimeout(() => {
+      expandedFlushTimer = null
+      try {
+        uni.setStorageSync(EXPANDED_KEY, expandedCache || {})
+      } catch (e) {}
+    }, EXPANDED_FLUSH_MS)
+  }
+
   export default {
     name: 'ActionCard',
     props: {
@@ -201,19 +229,15 @@
       getCompositeType,
 
       loadExpandedState() {
-        try {
-          const map = uni.getStorageSync('fitness_card_expanded') || {}
-          if (map.hasOwnProperty(this.actionName)) {
-            this.expanded = !!map[this.actionName]
-          }
-        } catch (e) {}
+        const map = getExpandedMap()
+        if (Object.prototype.hasOwnProperty.call(map, this.actionName)) {
+          this.expanded = !!map[this.actionName]
+        }
       },
       saveExpandedState(val) {
-        try {
-          const map = uni.getStorageSync('fitness_card_expanded') || {}
-          map[this.actionName] = val
-          uni.setStorageSync('fitness_card_expanded', map)
-        } catch (e) {}
+        const map = getExpandedMap()
+        map[this.actionName] = val
+        scheduleFlushExpanded()
       },
 
       onInputFocus(field) {

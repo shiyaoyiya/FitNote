@@ -19,8 +19,8 @@
       <span class="text">重命名：</span>
       <input v-model="actionName" @blur="onNameBlur(actionName)" class="action-name-input" />
     </view>
-    <!-- 进步折线图（固定在顶部，不随列表滚动） -->
-    <ProgressChart :data="chartData" :title="actionName + ' 重量趋势'" canvas-id="actionProgressCanvas"
+    <!-- 进步折线图（固定在顶部，不随列表滚动）；数据扫描完再挂载，避免首帧就创建 canvas -->
+    <ProgressChart v-if="chartReady" :data="chartData" :title="actionName + ' 重量趋势'" canvas-id="actionProgressCanvas"
       :is-light-mode="!daySettingsStore.isDarkMode" @range-change="onChartRangeChange" />
     <!-- 底部操作栏（选择模式时显示） -->
     <view v-if="isSelectMode" class="action-bar">
@@ -73,8 +73,11 @@
           <text class="date-text">{{ item.displayDate }}</text>
         </view>
       </view>
-      <!-- 如果没有记录，显示"暂无历史" -->
-      <view v-if="historyItems.length === 0" class="no-data">
+      <!-- 如果没有记录，显示"暂无历史"（扫描中先显示加载态，避免误报"暂无"） -->
+      <view v-if="isScanning && historyItems.length === 0" class="no-data">
+        <text>加载中...</text>
+      </view>
+      <view v-else-if="historyItems.length === 0" class="no-data">
         <text>暂无该动作历史记录</text>
       </view>
       <!-- 加载更多提示 -->
@@ -97,9 +100,19 @@
     useActionStore
   } from '@/stores/action.js'
   import {
+    useDayDataCacheStore
+  } from '@/stores/dayDataCache.js'
+  import {
     useDaySettingsStore
   } from '@/stores/daySettings.js'
   import ProgressChart from '@/components/ProgressChart.vue'
+  import {
+    afterFirstPaint,
+    runChunked
+  } from '@/utils/pageLoad.js'
+  import {
+    getDayDataDates
+  } from '@/utils/dayKeys.js'
   import {
     normalizeEntry,
     getEntryDisplayText
@@ -122,8 +135,10 @@
         allRecs: [],   // 全部历史的原始记录（含 dateStr/totalToday/details），供图表计算
         displayCount: 10, // 分页：每次加载 10 条
         loadingMore: false,
+        isScanning: true, // 首帧后分片扫描 storage 中（扫描期间不显示"暂无历史"）
         DAYDATA_PREFIX: 'fitness_daydata_', // 本地训练日数据 storage 键前缀（与 dayData store 一致）
         chartData: [], // 趋势图数据：每日 { date, maxWeight, maxReps, maxVolume }（日期升序）
+        chartReady: false, // 扫描完成后再挂载趋势图组件（首帧不创建 canvas）
         // 长按多选模式
         isSelectMode: false,
         selectedIndices: new Set(),
@@ -162,12 +177,25 @@
       // 初始化 store
       this.actStore = useActionStore()
       this.actStore.load()
+      // 训练日缓存 store：扫描历史时优先命中内存缓存（首页已后台预热）
+      this.dayDataCacheStore = useDayDataCacheStore()
     },
 
-    /** 首次挂载：扫描本地训练日数据，构建该动作的历史列表与趋势图 */
+    /** 首次挂载：扫描本地训练日数据，构建该动作的历史列表与趋势图。
+     *  扫描放到首帧之后（afterFirstPaint），页面壳立刻渲染，不卡跳转。 */
     mounted() {
-      // 加载数据
-      this.buildActionHistory()
+      // 等转场动画结束再开始扫描：点击入口先"立刻进去"，数据随后补齐
+      afterFirstPaint(() => {
+        this.buildActionHistory()
+      }, 350)
+    },
+
+    /** 离开页面：中止还在排队分片扫描，避免后台继续读 storage */
+    onUnload() {
+      if (this._scanTask) {
+        this._scanTask.cancel()
+        this._scanTask = null
+      }
     },
 
     methods: {
@@ -341,70 +369,98 @@
        * 2) 跳过占位组（isPlaceholder），累加当日总容量；
        * 3) 按日期降序（最新在上），并计算每条相对上一次（更旧一条）的容量增减 diffValue；
        * 4) 切片分页 + 触发趋势图数据构建。
+       *
+       * 性能：整页扫描是同步读 storage，数据多时会把首屏卡住，
+       * 所以改成「首帧之后 + 按日期降序分片读取 + 边读边渲染」：
+       * 页面立刻可见，最新记录先出来，读完再画趋势图。
        */
       buildActionHistory() {
-        let info = {}
+        // 中止上一次未完成的扫描（改名后会重跑）
+        if (this._scanTask) {
+          this._scanTask.cancel()
+          this._scanTask = null
+        }
+
+        // 训练日键：走共享枚举缓存（首页后台预热已枚举过一次），命中时零 storage 读取
+        let dates = []
         try {
-          info = uni.getStorageInfoSync()
-        } catch {
-          this.allHist = []
-          this.allEnts = []
-          this.historyItems = []
-          this.actionEntries = []
+          dates = getDayDataDates().slice().sort((a, b) => b.localeCompare(a)) // 日期降序（最新在前）
+        } catch (e) {
+          this.resetHistory()
           return
         }
-        const allKeys = Array.isArray(info.keys) ? info.keys : []
-        // 只挑出训练日数据键
-        const dayKeys = allKeys.filter(k => k.startsWith(this.DAYDATA_PREFIX))
 
+        // 增量构建（都是普通数组，不进响应式）：避免每片都全量重建 + 全量 setData
         const recs = []
-        dayKeys.forEach(fullKey => {
-          // 键名 fitness_daydata_YYYY-MM-DD → 还原日期串
-          const dateStr = fullKey.replace(this.DAYDATA_PREFIX, '')
-          const dd = uni.getStorageSync(fullKey) || {}
-          // 取该训练日里本动作的全部组记录
-          const arr = Array.isArray(dd.entries?.[this.actionName]) ?
-            dd.entries[this.actionName] : []
-          // 过滤掉占位空组，只保留真实做过的组
-          const realEntries = Array.isArray(arr) ? arr.filter(e => !e.isPlaceholder) : []
-          if (realEntries.length > 0) {
-            recs.push({
-              dateStr,
-              // 当日总容量 = 所有真实组 total 之和（保留两位小数）
-              totalToday: Math.round(realEntries.reduce((s, e) => s + e.total, 0) * 100) / 100,
-              details: arr,
-            })
-          }
-        })
-
-        // 按日期降序，最新训练日排在最前
-        recs.sort((a, b) => b.dateStr.localeCompare(a.dateStr))
-
         const hist = []
         const ents = []
-        recs.forEach((r, i) => {
-          const parts = r.dateStr.split('-')
-          // 与"上一次训练"（数组中 i+1 即更旧的一条）比较得到容量增减
-          let diffValue = 0
-          if (i < recs.length - 1) { // 最早一条没有更旧记录，不计算差值
-            // 当前记录（较新的日期）减去下一条记录（较旧的日期）
-            diffValue = Math.round((r.totalToday - recs[i + 1].totalToday) * 100) / 100
-          }
-
-          hist.push({
-            displayDate: `${parts[0]}/${parts[1]}/${parts[2]}`,
-            totalToday: r.totalToday,
-            diffValue: diffValue,
-          })
-          ents.push(r.details)
-        })
-
-        this.allHist = hist
-        this.allEnts = ents
-        this.allRecs = recs
         this.displayCount = 10
-        this.updateDisplayData()
-        this.buildChartData()
+        this.isScanning = true
+        this._scanTask = runChunked(dates, {
+          chunkSize: 40,
+          onItem: (dateStr) => {
+            // 走 dayDataCacheStore：首页后台预热过的日期直接命中内存缓存，零 storage 读取；
+            // 数据新鲜度由 utils/dataVersion.js 的脏标记保证
+            const dd = this.dayDataCacheStore ?
+              this.dayDataCacheStore.getDayData(dateStr) : (uni.getStorageSync(this.DAYDATA_PREFIX + dateStr) || {})
+            // 取该训练日里本动作的全部组记录
+            const arr = Array.isArray(dd.entries?.[this.actionName]) ?
+              dd.entries[this.actionName] : []
+            // 过滤掉占位空组，只保留真实做过的组
+            const realEntries = Array.isArray(arr) ? arr.filter(e => !e.isPlaceholder) : []
+            if (realEntries.length > 0) {
+              const i = recs.length
+              // 当日总容量 = 所有真实组 total 之和（保留两位小数）
+              const totalToday = Math.round(realEntries.reduce((s, e) => s + e.total, 0) * 100) / 100
+              recs.push({
+                dateStr,
+                totalToday,
+                details: arr,
+              })
+              const parts = dateStr.split('-')
+              hist.push({
+                displayDate: `${parts[0]}/${parts[1]}/${parts[2]}`,
+                totalToday,
+                diffValue: 0, // 还没有更旧的一条，先给 0，下面补算上一条
+              })
+              ents.push(arr)
+              // 上一条（较新）现在有了"更旧的一条"，补算它的容量增减
+              if (i > 0) {
+                hist[i - 1].diffValue = Math.round((recs[i - 1].totalToday - totalToday) * 100) / 100
+              }
+            }
+          },
+          // 每片结束刷新一次可见列表：只写"当前可见的前 displayCount 条"，
+          // 不再每片重建整个 allHist/allEnts/allRecs（原来 20 次全量重建 + 20 次大 setData）
+          onSlice: () => {
+            const count = Math.min(this.displayCount, hist.length)
+            this.historyItems = hist.slice(0, count)
+            this.actionEntries = ents.slice(0, count)
+            // 模板里 allHist[idx + 1] 用来判断"有没有上一次训练"，多给一条
+            this.allHist = hist.slice(0, count + 1)
+          },
+          onDone: () => {
+            this.allHist = hist
+            this.allEnts = ents
+            this.allRecs = recs
+            this.updateDisplayData()
+            this.buildChartData()
+            this.isScanning = false
+            this.chartReady = true
+          }
+        })
+      },
+
+      /** 清空历史（读取 storage 失败时兜底） */
+      resetHistory() {
+        this.allHist = []
+        this.allEnts = []
+        this.allRecs = []
+        this.historyItems = []
+        this.actionEntries = []
+        this.chartData = []
+        this.chartReady = true
+        this.isScanning = false
       },
 
       /** 分页切片：只展示前 displayCount 条，其余随"上滑加载更多"逐步放出 */

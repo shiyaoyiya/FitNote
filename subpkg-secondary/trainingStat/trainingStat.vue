@@ -43,13 +43,11 @@
       <BodyPartGrid v-show="dataReady" :bodyPartData="bodyPartGridData" :dimension="currentDimension" :bodyPartOrder="bodyPartOrder"
         :bodyPartVisibility="bodyPartVisibility" :badgeStatus="badgeStatus" :window="compareWindow"
         :baselineConfig="baselineConfig" :adaptiveRanges="adaptiveRanges"
-        @manage="showBodyPartManager = true" @update:window="onCompareWindowChange"
+        @manage="openBodyPartManager" @update:window="onCompareWindowChange"
         @update:baselineConfig="onBaselineConfigChange"
         @select:bodyPart="onBodyPartSelect" />
 
 
-      <!-- 部位管理弹窗：调整部位顺序与显隐，保存到本地配置 -->
-      <BodyPartManager v-show="showBodyPartManager" @close="onBodyPartManagerClose" @save="onBodyPartManagerSave" />
     </view>
   </scroll-view>
 </template>
@@ -60,18 +58,19 @@
     ref,
     computed,
     watch,
-    onMounted,
-    nextTick
+    onMounted
   } from 'vue'
   import {
     onShow
   } from '@dcloudio/uni-app'
+  import {
+    afterFirstPaint
+  } from '@/utils/pageLoad.js'
   // 页面子组件：日期选择 / 训练概览 / 部位趋势 / 部位网格 / 部位管理
   import DatePicker from './components/DatePicker.vue'
   import TrainingOverview from './components/TrainingOverview.vue'
   import BodyPartTrend from './components/BodyPartTrend.vue'
   import BodyPartGrid from './components/BodyPartGrid.vue'
-  import BodyPartManager from './components/BodyPartManager.vue'
   // Pinia stores：动作库、训练日数据缓存（本地索引）、主题/毛玻璃设置
   import {
     useActionStore
@@ -139,11 +138,10 @@
   const swipeNoTransition = ref(false)
   const swipeIsTracking = ref(false)
 
-  // 页面数据状态：当前选中部位、月/年聚合结果、首屏就绪标记、部位管理弹窗开关
+  // 页面数据状态：当前选中部位、月/年聚合结果、首屏就绪标记
   const selectedBodyPart = ref('chest')
   const allStats = ref(null)
   const dataReady = ref(false)
-  const showBodyPartManager = ref(false)
 
   // 训练基线配置（自适应开关 + 自定义区间），用户显式设置，随备份导出导入
   const baselineConfig = ref(DEFAULT_CONFIG)
@@ -330,18 +328,11 @@
     })
   }
 
-  function onBodyPartManagerClose() {
-    showBodyPartManager.value = false
-  }
-
-  function onBodyPartManagerSave({
-    order,
-    visibility
-  }) {
-    bodyPartOrder.value = order
-    bodyPartVisibility.value = visibility
-    saveBodyPartConfig()
-    showBodyPartManager.value = false
+  /** 打开"管理部位"独立页面：顺序/显隐由该页直接读写本地配置，返回时 onShow 重新加载 */
+  function openBodyPartManager() {
+    uni.navigateTo({
+      url: '/subpkg-secondary/trainingStat/bodyPartManager',
+    })
   }
 
   /** 计算日期选择器最小可选范围：以训练数据索引中最早日期的年/月为下限（无数据则当前月） */
@@ -528,38 +519,40 @@
     refreshStats()
   }
 
-  /** 预加载当年其余月份的训练日索引，加快月份切换响应 */
-  function preloadRemainingMonths() {
-    const year = currentYear.value
-    const loadedMonth = currentMonth.value
-    for (let m = 1; m <= 12; m++) {
-      if (m === loadedMonth) continue
-      dayDataCacheStore.preloadMonthsAsync(year, m - 1)
-    }
+  /**
+   * 重算调度：把重计算放到首帧之后（页面壳先渲染 → 点击入口秒进），
+   * 并合并同一批的多次触发 —— 首次进入时 onShow 与 onMounted 都会要求重算，
+   * 原来等于整份统计算两遍，这里用一个挂起的定时器去重。
+   */
+  let refreshTimer = null
+  function scheduleRefresh() {
+    if (refreshTimer) return
+    // 延迟 350ms：等页面转场动画（约 300ms）播完再算，动画不被 JS 线程卡住 → 点击立刻进去
+    refreshTimer = afterFirstPaint(() => {
+      refreshTimer = null
+      refreshStats()
+      // v-show 组件已在 DOM 中（display:none），数据就绪后直接显示即可，
+      // 不再触发动态插入节点导致的 WebView GPU 合成丢层问题。
+      dataReady.value = true
+    }, 350)
   }
 
-  /** 页面每次显示：强制刷新训练数据索引并重算统计（跨页返回时数据保持最新） */
+  /** 页面每次显示：强制刷新训练数据索引并重算统计（跨页返回时数据保持最新）；
+   *  同时重读部位配置，保证从"管理部位"页返回后顺序/显隐立即生效 */
   onShow(() => {
     dayDataCacheStore.loadIndex(true)
     computeMinDateRange()
-    refreshStats()
+    loadBodyPartConfig()
+    scheduleRefresh()
   })
 
-  /** 页面首次挂载：加载动作库、部位/基线配置并重算；nextTick 后置 dataReady，
-   *  规避 v-show 组件动态插入节点导致的 WebView GPU 合成丢层问题 */
+  /** 页面首次挂载：只做轻活（动作库、部位/基线配置），重计算交给 scheduleRefresh */
   onMounted(() => {
     actionStore.load()
     computeMinDateRange()
     loadBodyPartConfig()
     baselineConfig.value = loadConfig()
-    refreshStats()
-
-    nextTick(() => {
-      preloadRemainingMonths()
-      // v-show 组件已在 DOM 中（display:none），数据就绪后直接显示即可，
-      // 不再触发动态插入节点导致的 WebView GPU 合成丢层问题。
-      dataReady.value = true
-    })
+    scheduleRefresh()
   })
 
   /** 月/年切换时重算统计 */

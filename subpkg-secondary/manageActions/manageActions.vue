@@ -32,12 +32,11 @@
           <!-- 静态占位槽：每个动作固定位置，拖拽交换时仅动 movable-view -->
           <view v-for="(item, index) in sortedActions" :key="'slot'+index" class="manage-item-slot"
             :style="{ top: index * 110 + 'rpx' }"></view>
-          <!-- 可拖拽卡片：direction=vertical 只允许纵向移动，itemY 控制初始/目标位置 -->
+          <!-- 可拖拽卡片：direction=vertical 只允许纵向移动；posY 按动作名索引，拖动项的 y 拖拽期间不回写 -->
           <movable-view v-for="(act, idx) in sortedActions" :key="act" direction="vertical" class="manage-movable-item"
-            :y="itemY[idx]" :disabled="!isDragMode" :class="{ 'is-dragging': dragIdx === idx }"
-            @touchstart="onSortTouchStart($event, idx)" @touchmove="onSortTouchMove($event, idx)"
-            @touchend="onSortTouchEnd($event, idx); isDragMode ? onSortDragEnd() : null"
-            @change="onSortDragMove($event, idx)">
+            :y="posY[act] || 0" :disabled="!isDragMode" :class="{ 'is-dragging': dragKey === act }"
+            @touchstart="onSortTouchStart($event, act)" @touchmove="onSortTouchMove($event, act)"
+            @touchend="onSortTouchEnd" @change="onSortDragMove($event, act)">
             <view class="manage-card-wrapper">
               <!-- 删除按钮底色：左滑露出（sortSlideX[idx] < 0 时淡入） -->
               <view class="manage-delete-bg" :style="{ opacity: (sortSlideX[idx] || 0) < 0 ? 1 : 0 }">
@@ -114,6 +113,16 @@
   import {
     useActionStore
   } from '@/stores/action.js'
+  import {
+    createFrameWriter
+  } from '@/utils/frameThrottle.js'
+
+  // 长按判定：手指位移超过该值才算"在滑动"，微抖不取消长按（否则长按几乎触发不了）
+  const PRESS_MOVE_TOLERANCE = 8
+  // 同一对卡片 220ms 内不重复交换，避免手指停在边界时来回抖动
+  const SWAP_GUARD_MS = 220
+  // 震动节流
+  const VIBRATE_GUARD_MS = 150
 
   export default {
     data() {
@@ -126,14 +135,19 @@
         showAddPopup: false,    // 添加弹窗开关
         // ===== 排序列表状态 =====
         sortedActions: [],  // 当前正在编辑的动作名有序数组（页面核心数据）
-        itemY: [],          // 每个 movable-view 的纵向 y 坐标（px），驱动拖拽定位
+        posY: {},           // 每个 movable-view 的纵向 y 坐标（px），按动作名索引，避免下标错位
         isDragMode: false,  // 是否处于长按触发的拖拽排序模式
-        dragIdx: -1,        // 正在拖拽的卡片下标
+        dragKey: '',        // 正在拖拽的卡片（动作名）
         isDragTriggered: false, // 本次 touch 是否已触发长按拖拽（区分点击 vs 长按）
-        lastTargetIdx: -1,  // 拖拽中上一次交换的目标下标（防连续重复交换）
+        lastSwapKey: '',    // 拖拽中上一次交换的对象（防边界来回抖动）
+        lastSwapTime: 0,    // 上一次交换的时间戳
+        lastVibrateTime: 0, // 上一次震动的时间戳（震动节流）
         rowHeight: 130,     // 单行高度（px，按屏幕宽度换算）
         sortLongPressTimer: null, // 长按定时器
         sortLongPressThreshold: 100, // 长按判定阈值 ms（100ms 即触发拖拽，手感跟手）
+        pressKey: '',       // 当前按下但尚未触发拖拽的卡片
+        pressStartX: 0,     // 按下时的手指坐标（用于判断"手指在滑动"还是"手指按住微抖"）
+        pressStartY: 0,
         // ===== 左滑删除状态 =====
         sortSlideX: {},      // 每行的水平偏移 { idx: px }，负值=左滑露出删除按钮
         sortSlideStartX: 0,
@@ -142,6 +156,12 @@
         actionStore: null,
         daySettingsStore: null,
       }
+    },
+    created() {
+      // 侧滑偏移的帧节流写入器（放在实例上而非 data，避免被 setData 序列化）
+      this._slideWriter = createFrameWriter(p => this.$set(this.sortSlideX, p.idx, p.x))
+      this._slideLastIdx = -1
+      this._slideLastX = 0
     },
     /**
      * 页面加载：从 URL 参数 chosenActions（encodeURIComponent(JSON 数组)）
@@ -157,7 +177,8 @@
       } catch (err) {
         this.sortedActions = []
       }
-      this.$nextTick(() => this.initSortPositions())
+      // 位置不依赖 DOM（行高由屏宽换算），同步算好，避免首帧卡片全部叠在 y=0
+      this.initSortPositions()
     },
     methods: {
       goBack() {
@@ -233,7 +254,7 @@
             skipped++
           }
         })
-        this.$nextTick(() => this.initSortPositions())
+        this.initSortPositions()
         this.closeAddPopup()
         if (added > 0) {
           const msg = skipped > 0 ? `已添加 ${added} 个动作（跳过 ${skipped} 个重复）` : `已添加 ${added} 个动作`
@@ -245,6 +266,7 @@
       /**
        * 初始化每行 y 坐标：按屏幕宽度把 110rpx 换算成 px，
        * 第 i 行 y = i * rowHeight。拖拽交换后也用它复位。
+       * 坐标按动作名索引（而非下标），交换数组顺序时不会让别的卡片跟着错位。
        */
       initSortPositions() {
         let windowWidth = 375
@@ -262,81 +284,96 @@
         // 750rpx 设计稿宽度换算：110rpx = windowWidth/750*110 px
         const rh = (windowWidth / 750) * 110
         this.rowHeight = rh
-        const newItemY = []
+        const pos = {}
         for (let i = 0; i < this.sortedActions.length; i++) {
-          newItemY[i] = Math.round(i * rh)
+          pos[this.sortedActions[i]] = Math.round(i * rh)
         }
-        this.itemY = newItemY
+        this.posY = pos
       },
       // ===== 长按触发拖拽排序 =====
-      /** 触摸开始：起一个 100ms 长按定时器，未移动则触发拖拽模式 */
-      onSortTouchStart(e, idx) {
+      /** 触摸开始：起一个长按定时器，按住不动即进入拖拽模式 */
+      onSortTouchStart(e, key) {
+        if (this.isDragMode) return
+        const t = e.touches[0]
+        this.pressKey = key
+        this.pressStartX = t.pageX
+        this.pressStartY = t.pageY
         if (this.sortLongPressTimer) clearTimeout(this.sortLongPressTimer)
         this.sortLongPressTimer = setTimeout(() => {
-          this.onSortDragTrigger(idx)
+          this.onSortDragTrigger(key)
         }, this.sortLongPressThreshold)
       },
-      /** 手指移动说明用户在滑动（非长按），取消拖拽定时器 */
-      onSortTouchMove(e, idx) {
-        if (this.sortLongPressTimer) clearTimeout(this.sortLongPressTimer)
+      /** 手指位移超过容差才说明用户在滑动（非长按），取消长按定时器；手指微抖不取消 */
+      onSortTouchMove(e, key) {
+        if (this.isDragMode || key !== this.pressKey) return
+        const t = e.touches[0]
+        const dx = Math.abs(t.pageX - this.pressStartX)
+        const dy = Math.abs(t.pageY - this.pressStartY)
+        if (dx > PRESS_MOVE_TOLERANCE || dy > PRESS_MOVE_TOLERANCE) {
+          if (this.sortLongPressTimer) clearTimeout(this.sortLongPressTimer)
+        }
       },
-      onSortTouchEnd(e, idx) {
+      onSortTouchEnd() {
         if (this.sortLongPressTimer) clearTimeout(this.sortLongPressTimer)
+        this.pressKey = ''
+        if (this.isDragMode) this.onSortDragEnd()
       },
       /** 长按命中：进入拖拽模式，震动反馈 */
-      onSortDragTrigger(idx) {
+      onSortDragTrigger(key) {
+        if (this.isDragMode) return
         this.isDragTriggered = true
-        this.dragIdx = idx
+        this.dragKey = key
         this.isDragMode = true
-        this.lastTargetIdx = -1
+        this.lastSwapKey = ''
+        this.lastSwapTime = 0
+        this.lastVibrateTime = Date.now()
+        // 进入拖拽前收起所有已左滑的行，避免同一张卡既左滑又拖拽
+        this.closeAllSlides(-1)
         uni.vibrateShort()
       },
       /**
-       * 拖拽中 movable-view 的 change 回调：
-       * 当拖动位移超过半行高时与上/下一行交换数组项，并平滑复位其余行 y 坐标；
-       * 未超阈值时只 clamped 更新当前行 y，限制在列表首尾范围内。
+       * 拖拽中 movable-view 的 change 回调（每帧都会触发）：
+       * 位移超过半行高才与上/下一行交换；没超过就直接 return ——
+       * 拖动项的 y 交给 movable-view 原生跟随手指，逻辑线程不回写、不 setData，
+       * 这样才是"跟手"的。交换时只改被挤走那一行的 y，其余行靠 CSS transition 归位。
        */
-      onSortDragMove(e, idx) {
-        if (!this.isDragMode || this.dragIdx !== idx) return
-        const currentY = e.detail.y
-        const baseY = idx * this.rowHeight
-        const offsetY = currentY - baseY
-        // 位移超过半行高 → 与相邻行交换
+      onSortDragMove(e, key) {
+        if (!this.isDragMode || this.dragKey !== key) return
+        const idx = this.sortedActions.indexOf(key)
+        if (idx === -1) return
+        const offsetY = e.detail.y - idx * this.rowHeight
         const shouldSwapDown = offsetY > this.rowHeight * 0.5 && idx < this.sortedActions.length - 1
         const shouldSwapUp = offsetY < -this.rowHeight * 0.5 && idx > 0
-        if (shouldSwapDown || shouldSwapUp) {
-          const targetIdx = shouldSwapDown ? idx + 1 : idx - 1
-          if (targetIdx === this.lastTargetIdx) return
-          this.lastTargetIdx = targetIdx
-          // 解构交换数组相邻两项
-          const list = [...this.sortedActions];
-          [list[idx], list[targetIdx]] = [list[targetIdx], list[idx]]
-          this.sortedActions = list
-          this.dragIdx = targetIdx
-          this.smoothSortPositions()
+        if (!shouldSwapDown && !shouldSwapUp) return
+
+        const targetIdx = shouldSwapDown ? idx + 1 : idx - 1
+        const otherKey = this.sortedActions[targetIdx]
+        const now = Date.now()
+        // 同一对卡片短时间内不反复交换，避免手指停在边界时来回抖动
+        if (otherKey === this.lastSwapKey && now - this.lastSwapTime < SWAP_GUARD_MS) return
+        this.lastSwapKey = otherKey
+        this.lastSwapTime = now
+
+        const list = [...this.sortedActions]
+        list[idx] = otherKey
+        list[targetIdx] = key
+        this.sortedActions = list
+        // 只把被挤走的那一行移到空出来的槽位；拖动项的 posY 不动，继续跟手
+        this.$set(this.posY, otherKey, Math.round(idx * this.rowHeight))
+
+        if (now - this.lastVibrateTime > VIBRATE_GUARD_MS) {
           uni.vibrateShort()
-        } else {
-          // 未达交换阈值：跟随手指，但限制在列表首尾范围内
-          const minY = 0
-          const maxY = (this.sortedActions.length - 1) * this.rowHeight
-          const clampedY = Math.max(minY, Math.min(currentY, maxY))
-          this.$set(this.itemY, idx, clampedY)
+          this.lastVibrateTime = now
         }
       },
-      /** 拖拽交换后，把所有行 y 坐标重新对齐到各自新位置（带 CSS transition 平滑归位） */
-      smoothSortPositions() {
-        for (let i = 0; i < this.sortedActions.length; i++) {
-          this.$set(this.itemY, i, i * this.rowHeight)
-        }
-      },
-      /** 拖拽结束：退出拖拽模式，按最终数组顺序重新对齐位置 */
+      /** 拖拽结束：退出拖拽模式，按最终数组顺序统一对齐一次位置 */
       onSortDragEnd() {
         if (!this.isDragTriggered) return
         this.isDragMode = false
-        this.dragIdx = -1
-        this.lastTargetIdx = -1
-        this.initSortPositions()
+        this.dragKey = ''
+        this.lastSwapKey = ''
         this.isDragTriggered = false
+        this.initSortPositions()
       },
       /**
        * 保存编辑：把排序后的动作名数组序列化写入本地 storage 键
@@ -344,14 +381,9 @@
        * 上一页 onShow 会读取该键拿到最新顺序并应用（跨页传值用 storage 中转）。
        */
       saveManageActions(e) {
-        console.log('[manageActions] saveManageActions called, sortedActions:', [...this.sortedActions])
         const dataToSave = JSON.stringify([...this.sortedActions])
         try {
           uni.setStorageSync('_pendingManageActions', dataToSave)
-          console.log('[manageActions] storage sync set success')
-          // 验证写入
-          const verify = uni.getStorageSync('_pendingManageActions')
-          console.log('[manageActions] verify read:', verify ? 'OK' : 'FAIL')
         } catch (err) {
           console.error('[manageActions] storage set fail:', err)
         }
@@ -361,15 +393,18 @@
       },
       // ===== 左滑删除 =====
       onSortSlideStart(e, idx) {
+        if (this.isDragMode) return
         // 一次只允许一行处于左滑状态，先收起其他行
         this.closeAllSlides(idx)
         this.sortSlideStartX = e.touches[0].pageX
         this.sortSlideStartY = e.touches[0].pageY
         this.sortSlideActive = false
-        this.$set(this.sortSlideX, idx, 0)
+        if ((this.sortSlideX[idx] || 0) !== 0) this._slideWriter.flush({ idx, x: 0 })
       },
       /** 收起所有已左滑的行（exceptIdx 除外） */
       closeAllSlides(exceptIdx = -1) {
+        // 丢弃排队中的帧写入，避免旧偏移晚到覆盖这里的结果
+        if (this._slideWriter) this._slideWriter.cancel()
         const slideKeys = Object.keys(this.sortSlideX)
         slideKeys.forEach(key => {
           const k = Number(key)
@@ -381,8 +416,10 @@
       /**
        * 左滑手势：方向锁——横向位移 >10px 且明显大于纵向位移才进入滑动；
        * 只允许左滑（dx<0），最大露出 70px；右滑带阻尼回弹。
+       * 偏移量走帧节流写入，每帧最多一次 setData。
        */
       onSortSlideMove(e, idx) {
+        if (this.isDragMode) return
         const dx = e.touches[0].pageX - this.sortSlideStartX
         const dy = e.touches[0].pageY - this.sortSlideStartY
         if (!this.sortSlideActive) {
@@ -394,20 +431,23 @@
         }
         if (dx < 0) {
           // 左滑：最多露出 70px
-          this.$set(this.sortSlideX, idx, Math.max(dx, -70))
+          this._slideLastIdx = idx
+          this._slideLastX = Math.max(dx, -70)
         } else {
           // 右滑：阻尼 0.3，不超出 0
-          this.$set(this.sortSlideX, idx, Math.min(0, (this.sortSlideX[idx] || 0) + dx * 0.3))
+          this._slideLastIdx = idx
+          this._slideLastX = Math.min(0, (this.sortSlideX[idx] || 0) + dx * 0.3)
         }
+        this._slideWriter.push({ idx, x: this._slideLastX })
       },
       /** 松手：左滑超过 35px 则吸住到 -70px（露出删除按钮），否则回弹到 0 */
       onSortSlideEnd(idx) {
+        if (this.isDragMode) return
         if (!this.sortSlideActive) return
-        if ((this.sortSlideX[idx] || 0) < -35) {
-          this.$set(this.sortSlideX, idx, -70)
-        } else {
-          this.$set(this.sortSlideX, idx, 0)
-        }
+        // 用本次手势最后一次算出的偏移判定（排队中的帧写入可能还没落地）
+        const lastX = this._slideLastIdx === idx ? this._slideLastX : (this.sortSlideX[idx] || 0)
+        // 松手要立刻定住，丢弃排队中的旧偏移
+        this._slideWriter.flush({ idx, x: lastX < -35 ? -70 : 0 })
         this.sortSlideActive = false
       },
       /** 点击删除：二次确认后从 sortedActions 移除该动作并复位位置 */
@@ -426,9 +466,10 @@
         })
       },
     },
-    /** 页面卸载前清理长按定时器，避免内存泄漏 */
+    /** 页面卸载前清理长按定时器与排队中的帧写入，避免内存泄漏 */
     beforeUnmount() {
       if (this.sortLongPressTimer) clearTimeout(this.sortLongPressTimer)
+      if (this._slideWriter) this._slideWriter.cancel()
     },
   }
 </script>

@@ -25,6 +25,7 @@ import {
   getServerBaseUrl
 } from '@/utils/serverConfig.js'
 import { useDayDataCacheStore } from '@/stores/dayDataCache.js'
+import { markAllDirty } from '@/utils/dataVersion.js'
 // #ifdef MP-WEIXIN
 import {
   listCloudBackups as _listCloudBackups,
@@ -218,6 +219,8 @@ export function applyBackupToLocal(backupData, mode = 'overwrite') {
     Object.keys(daydata).forEach((date) => {
       uni.setStorageSync(DAYDATA_PREFIX + date, daydata[date] || {})
     })
+    // 云端恢复：绕过 dayDataCacheStore 直写 storage，标记全部数据为脏
+    markAllDirty()
     if (payload.fitness_day_settings) {
       uni.setStorageSync('fitness_day_settings', payload.fitness_day_settings)
     }

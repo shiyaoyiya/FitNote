@@ -77,6 +77,13 @@
           }
         },
         {
+          "path": "trainingStat/bodyPartManager",
+          "style": {
+            "navigationBarTitleText": "管理部位",
+            "navigationStyle": "custom"
+          }
+        },
+        {
           "path": "year/year",
           "style": {
             "navigationBarTitleText": "年度总览"

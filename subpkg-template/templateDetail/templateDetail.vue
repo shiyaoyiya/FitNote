@@ -35,8 +35,8 @@
           :style="{ top: index * 130 + 'rpx' }"></view>
 
         <movable-view v-for="(act, idx) in chosenActions" :key="act" direction="vertical" class="movable-item"
-          :y="itemY[idx]" :disabled="!isDragMode" :class="{ 'is-dragging': dragIdx === idx }"
-          @change="onDragMove($event, idx)" @touchend="isDragMode ? onDragEnd() : null">
+          :y="posY[act] || 0" :disabled="!isDragMode" :class="{ 'is-dragging': dragKey === act }"
+          @change="onDragMove($event, act)" @touchend="isDragMode ? onDragEnd() : null">
           <view class="slide-wrapper">
             <view class="delete-btn-container" :style="{ display: (slideOffset[idx] || 0) < -10 ? 'flex' : 'none' }">
               <view class="delete-btn" @click.stop="handleDelete(idx)">
@@ -47,6 +47,9 @@
               @touchstart="onTouchStart($event, idx)" @touchmove="onTouchMove($event, idx)"
               @touchend="onTouchEnd($event, idx)" @longpress="onDragTrigger(idx)">
               <view class="action-info" @click.stop="openEditPopup(idx)">
+                <!-- 拖拽手柄：按住 100ms 即进入拖拽（整卡长按仍然可用） -->
+                <view class="action-drag-handle" @click.stop @touchstart="onHandleTouchStart($event, idx)"
+                  @touchmove="onHandleTouchMove" @touchend="onHandleTouchEnd">≡</view>
                 <text class="action-name">{{ act }}</text>
               </view>
               <view class="set-count-btn" @click.stop="openSetSelector(idx)">
@@ -304,6 +307,18 @@
     useDaySettingsStore
   } from '@/stores/daySettings.js'
   import { PRESET_COLORS } from '@/utils/color.js'
+  import {
+    createFrameWriter
+  } from '@/utils/frameThrottle.js'
+
+  // 同一对卡片 220ms 内不重复交换，避免手指停在边界时来回抖动
+  const SWAP_GUARD_MS = 220
+  // 震动节流
+  const VIBRATE_GUARD_MS = 150
+  // 长按判定：手指位移超过该值才算"在滑动"，微抖不取消
+  const PRESS_MOVE_TOLERANCE = 8
+  // 按住拖拽手柄进入拖拽的阈值
+  const HANDLE_LONG_PRESS_MS = 100
 
   export default {
     data() {
@@ -317,14 +332,20 @@
         isDragTriggered: false,
         hasSwapped: false,
         showList: true,
-        itemY: [],
+        posY: {},            // 每个 movable-view 的 y 坐标（px），按动作名索引，避免下标错位
         slideOffset: [],
         isDragMode: false,
-        dragIdx: -1,
+        dragKey: '',         // 正在拖拽的动作名
+        lastSwapKey: '',     // 上一次交换的对象（防边界抖动）
+        lastSwapTime: 0,     // 上一次交换的时间戳
+        // —— 拖拽手柄（按住 100ms 快进拖拽）——
+        handleLongPressTimer: null,
+        handlePressIdx: -1,
+        handlePressStartX: 0,
+        handlePressStartY: 0,
         startX: 0,
         startTime: 0,
         isClick: false,
-        lastTargetIdx: -1,
         // —— 模板核心数据（与 tplStore 中模板对象对应）——
         // templateName=当前编辑名(可能已重命名)；originalName=进入页面时的原始名，用于按名查 store
         templateName: '',
@@ -447,12 +468,15 @@
     onUnload() {
       this._isMounted = false;
       this.isRefreshing = false;
+      if (this._slideWriter) this._slideWriter.cancel();
+      this.clearHandleTimer();
       uni.removeStorageSync('temp_template_actions_backup');
       uni.removeStorageSync('temp_template_actions_last_state');
       uni.removeStorageSync('currentTemplateName');
 
       this.isNavigating = false;
       this.isDragMode = false;
+      this.dragKey = '';
     },
     // mounted：算行动条 rowHeight（rpx 转 px：屏宽/750*130rpx），等 DOM 后初始化 movable-view 位置
     mounted() {
@@ -468,137 +492,106 @@
         }, 100);
       });
     },
+    created() {
+      // 侧滑偏移的帧节流写入器（放实例上而非 data，避免被 setData 序列化）
+      this._slideWriter = createFrameWriter(p => this.$set(this.slideOffset, p.idx, p.x));
+      this._slideLastIdx = -1;
+      this._slideLastX = 0;
+    },
     // —— 侦听器 ——
-    // chosenActions 变化（增删/重排）后重新对齐 movable-view 的 itemY 位置
+    // chosenActions 变化（增删）后重新对齐 movable-view 位置。
+    // 注意：拖拽过程中也会改 chosenActions，此时绝不能重置位置（否则拖着的卡片会被拽回槽位）
     watch: {
       chosenActions: {
         handler(newVal) {
+          if (this.isDragMode) return;
           if (this._isMounted && newVal && newVal.length > 0) {
-            setTimeout(() => {
-              this.initPositions();
-            }, 100);
+            this.initPositions();
           }
         }
       }
     },
     // —— 方法 ——
     methods: {
-      // 按 chosenActions 当前顺序重算每个 movable-view 的 Y 坐标（行号*rowHeight），并对齐侧滑偏移数组长度
+      // 按 chosenActions 当前顺序重算每个 movable-view 的 Y 坐标（行号*rowHeight），并对齐侧滑偏移数组长度。
+      // 坐标按动作名索引（而非下标），交换数组顺序时不会让别的卡片跟着错位；全程同步，不做 DOM 查询。
       initPositions() {
-        console.log('initPositions 调用，chosenActions长度:', this.chosenActions.length);
+        if (this.isDragMode) return;
+        if (!this.chosenActions || this.chosenActions.length === 0) return;
 
-        if (!this._isMounted || !this.chosenActions || this.chosenActions.length === 0) {
-          console.warn('跳过位置初始化：页面未挂载或数据为空');
-          return;
+        const pos = {};
+        for (let i = 0; i < this.chosenActions.length; i++) {
+          pos[this.chosenActions[i]] = Math.round(i * this.rowHeight);
         }
+        this.posY = pos;
 
-        const query = uni.createSelectorQuery().in(this);
-        query.select('.movable-area').boundingClientRect(rect => {
-          if (!rect) {
-            console.warn('movable-area 未渲染，跳过位置初始化');
-            return;
-          }
-
-          const newItemY = [];
-          for (let i = 0; i < this.chosenActions.length; i++) {
-            const exactY = i * this.rowHeight;
-            newItemY[i] = Math.round(exactY);
-          }
-
-          this.$set(this, 'itemY', newItemY);
-
-          if (this.slideOffset.length !== this.chosenActions.length) {
-            this.slideOffset = new Array(this.chosenActions.length).fill(0);
-          }
-
-          console.log('initPositions 完成，itemY:', this.itemY);
-        }).exec();
+        if (this.slideOffset.length !== this.chosenActions.length) {
+          if (this._slideWriter) this._slideWriter.cancel();
+          this.slideOffset = new Array(this.chosenActions.length).fill(0);
+        }
       },
       // 长按动作卡片进入拖拽排序模式：振动反馈 + 清空该卡的侧滑偏移
       onDragTrigger(idx) {
+        if (this.isDragMode) return;
+        const key = this.chosenActions[idx];
+        if (key === undefined) return;
+        this.clearHandleTimer();
         this.isDragTriggered = true;
         this.hasSwapped = false;
-        this.dragIdx = idx;
+        this.dragKey = key;
         this.isDragMode = true;
-        uni.vibrateShort();
-        this.$set(this.slideOffset, idx, 0);
-      },
-      onDragStart(idx) {
-        this.isDragMode = true;
-        this.dragIdx = idx;
-        this.isDragTriggered = true;
-        this.lastTargetIdx = -1;
-        this.hasSwapped = false;
+        this.lastSwapKey = '';
+        this.lastSwapTime = 0;
         this.lastVibrateTime = Date.now();
-        console.log('开始拖拽，索引：', idx);
+        uni.vibrateShort();
+        if ((this.slideOffset[idx] || 0) !== 0) this._slideWriter.flush({ idx, x: 0 });
       },
-      // 拖拽中：位移超过半行高就与相邻卡片交换位置（实际改 chosenActions 数组顺序），否则夹紧在合法区间；交换时再振动一次
-      onDragMove(e, idx) {
-        if (!this.isDragMode || this.dragIdx !== idx) return;
+      // 拖拽中（每帧触发）：位移超过半行高才与相邻卡片交换位置（实际改 chosenActions 数组顺序）；
+      // 没超过就直接 return —— 拖动项的 y 交给 movable-view 原生跟随手指，逻辑线程不回写、不 setData，
+      // 这样才是"跟手"的。交换时只改被挤走那一行的 y，其余行靠 CSS transition 归位。
+      onDragMove(e, key) {
+        if (!this.isDragMode || this.dragKey !== key) return;
 
-        const currentY = e.detail.y;
-        const baseY = idx * this.rowHeight;
-        const offsetY = currentY - baseY;
+        const idx = this.chosenActions.indexOf(key);
+        if (idx === -1) return;
+        const offsetY = e.detail.y - idx * this.rowHeight;
 
         const shouldSwapDown = offsetY > this.rowHeight * 0.5 && idx < this.chosenActions.length - 1;
         const shouldSwapUp = offsetY < -this.rowHeight * 0.5 && idx > 0;
+        if (!shouldSwapDown && !shouldSwapUp) return;
 
-        if (shouldSwapDown || shouldSwapUp) {
-          const targetIdx = shouldSwapDown ? idx + 1 : idx - 1;
+        const targetIdx = shouldSwapDown ? idx + 1 : idx - 1;
+        const otherKey = this.chosenActions[targetIdx];
+        const now = Date.now();
+        // 同一对卡片短时间内不反复交换，避免手指停在边界时来回抖动
+        if (otherKey === this.lastSwapKey && now - this.lastSwapTime < SWAP_GUARD_MS) return;
+        this.lastSwapKey = otherKey;
+        this.lastSwapTime = now;
+        this.hasSwapped = true;
 
-          if (targetIdx === this.lastTargetIdx) return;
-          this.lastTargetIdx = targetIdx;
-          this.hasSwapped = true;
+        const list = [...this.chosenActions];
+        list[idx] = otherKey;
+        list[targetIdx] = key;
+        this.chosenActions = list;
 
-          const list = [...this.chosenActions];
-          [list[idx], list[targetIdx]] = [list[targetIdx], list[idx]];
-          this.chosenActions = list;
+        // 只把被挤走的那一行移到空出来的槽位；拖动项的 posY 不动，继续跟手
+        this.$set(this.posY, otherKey, Math.round(idx * this.rowHeight));
 
-          this.dragIdx = targetIdx;
-
-          this.smoothUpdatePositions();
-
-          const now = Date.now();
-          if (now - this.lastVibrateTime > 150) {
-            uni.vibrateShort();
-            this.lastVibrateTime = now;
-          }
-        } else {
-          const minY = 0;
-          const maxY = (this.chosenActions.length - 1) * this.rowHeight;
-          const clampedY = Math.max(minY, Math.min(currentY, maxY));
-          this.$set(this.itemY, idx, clampedY);
-        }
-      },
-      smoothUpdatePositions() {
-        for (let i = 0; i < this.chosenActions.length; i++) {
-          this.$set(this.itemY, i, i * this.rowHeight);
-        }
-        this.fixPositionGaps();
-      },
-      fixPositionGaps() {
-        for (let i = 0; i < this.chosenActions.length; i++) {
-          const expectedY = i * this.rowHeight;
-          const currentY = this.itemY[i];
-          if (Math.abs(currentY - expectedY) > 2) {
-            this.$set(this.itemY, i, expectedY);
-          }
+        if (now - this.lastVibrateTime > VIBRATE_GUARD_MS) {
+          uni.vibrateShort();
+          this.lastVibrateTime = now;
         }
       },
       // 拖拽结束：退出拖拽模式，重新对齐位置并把新顺序写回 store（saveToStore）
       onDragEnd() {
         if (!this.isDragTriggered) return;
 
-        console.log('拖拽结束，是否交换：', this.hasSwapped);
-
         this.isDragMode = false;
-        this.dragIdx = -1;
-        this.lastTargetIdx = -1;
+        this.dragKey = '';
+        this.lastSwapKey = '';
 
-        if (this.isDragTriggered) {
-          this.initPositions();
-          this.saveToStore();
-        }
+        this.initPositions();
+        this.saveToStore();
 
         this.isDragTriggered = false;
         this.hasSwapped = false;
@@ -650,10 +643,45 @@
         this.isClick = true;
 
         if (!this.isDragMode) {
-          this.$set(this.slideOffset, idx, 0);
+          if ((this.slideOffset[idx] || 0) !== 0) this._slideWriter.flush({ idx, x: 0 });
         }
       },
-      // 卡片侧滑手势：横滑距离明显大于纵滑时才把卡片往左移露出删除按钮（最大 -100px），否则放行页面纵向滚动
+      // ===== 拖拽手柄：按住 100ms 快进拖拽（整卡原生 longpress 仍然可用）=====
+      clearHandleTimer() {
+        if (this.handleLongPressTimer) {
+          clearTimeout(this.handleLongPressTimer);
+          this.handleLongPressTimer = null;
+        }
+      },
+      onHandleTouchStart(e, idx) {
+        if (this.isDragMode) return;
+        const t = e.touches && e.touches[0];
+        if (!t) return;
+        this.handlePressIdx = idx;
+        this.handlePressStartX = t.pageX;
+        this.handlePressStartY = t.pageY;
+        this.clearHandleTimer();
+        this.handleLongPressTimer = setTimeout(() => {
+          this.handleLongPressTimer = null;
+          this.onDragTrigger(this.handlePressIdx);
+        }, HANDLE_LONG_PRESS_MS);
+      },
+      onHandleTouchMove(e) {
+        if (this.isDragMode) return;
+        const t = e.touches && e.touches[0];
+        if (!t) return;
+        // 位移超过容差说明在滑动，取消长按；微抖不取消
+        if (Math.abs(t.pageX - this.handlePressStartX) > PRESS_MOVE_TOLERANCE ||
+          Math.abs(t.pageY - this.handlePressStartY) > PRESS_MOVE_TOLERANCE) {
+          this.clearHandleTimer();
+        }
+      },
+      onHandleTouchEnd() {
+        this.clearHandleTimer();
+        this.handlePressIdx = -1;
+      },
+      // 卡片侧滑手势：横滑距离明显大于纵滑时才把卡片往左移露出删除按钮（最大 -100px），否则放行页面纵向滚动。
+      // 偏移量走帧节流写入，每帧最多一次 setData。
       onTouchMove(e, idx) {
         if (this.isDragMode) return;
 
@@ -670,32 +698,35 @@
         // 只有水平滑动明显大于垂直滑动时，才处理侧滑并阻止默认事件
         if (Math.abs(deltaX) > Math.abs(deltaY) * 1.5) {
           // 侧滑删除逻辑
+          let nextX = this.slideOffset[idx] || 0;
           if (deltaX < 0) {
-            this.$set(this.slideOffset, idx, Math.max(deltaX, -100));
-          } else if (deltaX > 0 && this.slideOffset[idx] < 0) {
-            this.$set(this.slideOffset, idx, Math.min(0, this.slideOffset[idx] + deltaX));
+            nextX = Math.max(deltaX, -100);
+          } else if (deltaX > 0 && nextX < 0) {
+            nextX = Math.min(0, nextX + deltaX);
           }
+          this._slideLastIdx = idx;
+          this._slideLastX = nextX;
+          this._slideWriter.push({ idx, x: nextX });
 
           // 仅在侧滑时阻止默认事件，避免影响垂直滚动
           if (e.cancelable) {
             e.preventDefault();
             e.stopPropagation();
           }
-        } else {
-          // 垂直滑动时不阻止默认事件，允许页面正常滚动
-          // 可选：垂直滑动时重置侧滑状态
-          this.$set(this.slideOffset, idx, 0);
+        } else if ((this.slideOffset[idx] || 0) !== 0) {
+          // 垂直滑动时不阻止默认事件，允许页面正常滚动；顺带把侧滑状态复位
+          this._slideLastIdx = idx;
+          this._slideLastX = 0;
+          this._slideWriter.push({ idx, x: 0 });
         }
       },
       // 侧滑抬手：滑过 -50px 就停在 -80px 露出删除按钮，否则回弹到 0
       onTouchEnd(e, idx) {
         if (this.isDragMode) return;
 
-        if (this.slideOffset[idx] < -50) {
-          this.$set(this.slideOffset, idx, -80);
-        } else {
-          this.$set(this.slideOffset, idx, 0);
-        }
+        // 用本次手势最后一次算出的偏移判定（排队中的帧写入可能还没落地）
+        const lastX = this._slideLastIdx === idx ? this._slideLastX : (this.slideOffset[idx] || 0);
+        this._slideWriter.flush({ idx, x: lastX < -50 ? -80 : 0 });
 
         this.isClick = false;
         this.startX = 0;
@@ -2240,6 +2271,15 @@
     min-width: 0;
     height: 100%;
     padding: 0 30rpx;
+  }
+
+  /* 拖拽手柄：按住 100ms 进入拖拽排序 */
+  .action-drag-handle {
+    font-size: 34rpx;
+    line-height: 1;
+    color: var(--text-muted);
+    padding: 8rpx 14rpx 8rpx 0;
+    flex-shrink: 0;
   }
 
   .action-name {

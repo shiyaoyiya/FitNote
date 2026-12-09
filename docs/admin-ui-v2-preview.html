@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>FitNote Admin · 内容区重设计预览 (v2)</title>
+<style>
+:root {
+  --glass-text: #e8edf5;
+  --glass-text-secondary: #a8b5cc;
+  --glass-text-muted: #6b7a94;
+  --accent-primary: #5b9dff;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: var(--glass-text);
+  background:
+    radial-gradient(circle at 20% 20%, rgba(91,157,255,.12) 0%, transparent 45%),
+    radial-gradient(circle at 80% 80%, rgba(120,80,200,.10) 0%, transparent 45%),
+    #0a0e19;
+  overflow: hidden;
+}
+
+/* ===== 主滚动区 ===== */
+.glass-main {
+  height: 100vh;
+  padding: 20px 24px 28px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+.page-wrap {
+  width: 100%; max-width: 1680px; margin: 0 auto;
+  display: flex; flex-direction: column; gap: 16px;
+}
+
+/* ===== 卡片 ===== */
+.card {
+  background: rgba(20,28,48,.72);
+  border: 1px solid rgba(255,255,255,.08);
+  border-radius: 14px;
+  box-shadow: 0 1px 0 rgba(255,255,255,.03) inset;
+}
+
+/* ===== 搜索工具条 ===== */
+.search-bar { background: rgba(255,255,255,.03); border-color: rgba(255,255,255,.06); padding: 12px 16px; }
+.form { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.field { display: flex; align-items: center; gap: 8px; }
+.label { font-size: 13px; color: var(--glass-text-muted); }
+.control {
+  min-height: 34px; padding: 0 12px; min-width: 200px;
+  display: flex; align-items: center;
+  font-size: 13px; color: var(--glass-text);
+  background: rgba(30,40,65,.6);
+  border-radius: 9px;
+  box-shadow: inset 0 1px 2px rgba(0,0,0,.15), 0 0 0 1px rgba(255,255,255,.1) inset;
+}
+.control.sm { min-width: 140px; justify-content: space-between; }
+.control.placeholder { color: var(--glass-text-muted); }
+.btn {
+  min-height: 34px; padding: 0 16px; border-radius: 9px; font-size: 13px; font-weight: 500;
+  display: inline-flex; align-items: center; gap: 6px;
+  background: rgba(30,40,65,.6); border: 1px solid rgba(255,255,255,.16); color: var(--glass-text);
+}
+.btn.primary { background: linear-gradient(135deg, rgba(91,157,255,.9), rgba(70,120,220,.9)); border-color: rgba(255,255,255,.15); color: #fff; font-weight: 600; }
+
+/* ===== 表格卡片 ===== */
+.table-card { overflow: hidden; }
+.table-scroll { overflow-x: auto; }
+.table-scroll::-webkit-scrollbar { height: 10px; }
+.table-scroll::-webkit-scrollbar-track { background: transparent; }
+.table-scroll::-webkit-scrollbar-thumb { background: rgba(91,157,255,.5); border-radius: 5px; }
+.table-scroll::-webkit-scrollbar-thumb:hover { background: rgba(91,157,255,.8); }
+
+table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+thead th {
+  height: 44px; padding: 0 14px; text-align: left; white-space: nowrap;
+  font-size: 12px; font-weight: 600; letter-spacing: .04em; color: var(--glass-text-muted);
+  background: rgba(255,255,255,.03);
+  border-bottom: 1px solid rgba(255,255,255,.1);
+}
+tbody td {
+  height: 50px; padding: 0 14px; white-space: nowrap;
+  color: var(--glass-text-secondary);
+  border-bottom: 1px solid rgba(255,255,255,.05);
+  max-width: 220px; overflow: hidden; text-overflow: ellipsis;
+}
+th:first-child, td:first-child { padding-left: 18px; }
+tbody tr:hover td { background: rgba(91,157,255,.07); }
+tbody tr:last-child td { border-bottom: none; }
+
+/* 右侧固定操作列 */
+th.fixed, td.fixed {
+  position: sticky; right: 0;
+  background: #131b2f;
+  border-left: 1px solid rgba(255,255,255,.06);
+  box-shadow: -10px 0 14px -10px rgba(0,0,0,.5);
+}
+thead th.fixed { background: #161e34; }
+tbody tr:hover td.fixed { background: #1a2440; }
+.ops { display: flex; gap: 4px; align-items: center; }
+.op {
+  height: 26px; padding: 0 6px; border-radius: 6px; font-size: 12px;
+  display: inline-flex; align-items: center; color: var(--accent-primary); cursor: pointer;
+}
+.op:hover { background: rgba(255,255,255,.06); }
+.op.danger {
+  padding: 0 10px; color: #ff8d99;
+  background: rgba(255,107,122,.14); border: 1px solid rgba(255,107,122,.32);
+}
+.op.success {
+  padding: 0 10px; color: #79dcae;
+  background: rgba(93,211,158,.14); border: 1px solid rgba(93,211,158,.32);
+}
+
+/* ===== 标签 ===== */
+.tag {
+  display: inline-flex; align-items: center; height: 22px; padding: 0 8px;
+  font-size: 12px; font-weight: 500; border-radius: 6px;
+}
+.tag.primary { background: rgba(91,157,255,.14); color: #8fbcff; }
+.tag.success { background: rgba(93,211,158,.14); color: #79dcae; }
+.tag.warning { background: rgba(240,185,92,.14); color: #f2c678; }
+.tag.danger  { background: rgba(255,107,122,.14); color: #ff8d99; }
+.tag.info    { background: rgba(150,160,180,.12); color: #98a5bd; }
+
+/* ===== 分页底栏 ===== */
+.pager {
+  padding: 12px 16px; display: flex; justify-content: flex-end; align-items: center; gap: 10px;
+  border-top: 1px solid rgba(255,255,255,.06);
+  font-size: 13px; color: var(--glass-text-muted);
+}
+.pg { min-width: 32px; height: 32px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center;
+  background: rgba(30,40,65,.6); border: 1px solid rgba(255,255,255,.1); color: var(--glass-text-secondary); }
+.pg.active { background: var(--accent-primary); color: #fff; border-color: transparent; }
+
+/* ===== 看板 ===== */
+.dashboard { display: grid; grid-template-columns: minmax(0,2fr) minmax(0,1fr); gap: 16px; align-items: start; }
+.stat-grid { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(200px,1fr)); gap: 14px; }
+.stat { padding: 18px; display: flex; align-items: center; gap: 14px; }
+.stat .ico { font-size: 30px; opacity: .9; }
+.stat .num { font-size: 26px; font-weight: 700; line-height: 1.2; }
+.stat .ttl { font-size: 13px; color: var(--glass-text-muted); margin-top: 4px; }
+.chart { padding: 16px 18px; }
+.chart h4 { margin: 0 0 12px; font-size: 14px; font-weight: 600; }
+.fake-chart { height: 240px; border-radius: 10px; background:
+  repeating-linear-gradient(to right, rgba(255,255,255,.04) 0 1px, transparent 1px 60px),
+  repeating-linear-gradient(to bottom, rgba(255,255,255,.04) 0 1px, transparent 1px 40px); }
+.hint { font-size: 12px; color: var(--glass-text-muted); }
+</style>
+</head>
+<body>
+<div class="glass-main">
+  <div class="page-wrap">
+    <div class="hint">预览页：内容区留白 20/24、卡片间距 16、表格无竖线无斑马纹、单元格单行省略、标签扁平、操作列与卡片同色。滚轮可直接横向滚动下方表格。</div>
+
+    <!-- 搜索工具条 -->
+    <div class="card search-bar">
+      <div class="form">
+        <div class="field"><span class="label">关键词</span><span class="control placeholder">用户名/昵称</span></div>
+        <div class="field"><span class="label">状态</span><span class="control sm">全部 <span>▾</span></span></div>
+        <button class="btn primary">🔍 搜索</button>
+        <button class="btn">↻ 重置</button>
+      </div>
+    </div>
+
+    <!-- 表格 -->
+    <div class="card table-card">
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th><th>用户名</th><th>昵称</th><th>手机号</th><th>登录方式</th>
+              <th>性别</th><th>状态</th><th>训练天数</th><th>训练容量(kg)</th>
+              <th>最后登录时间</th><th>注册时间</th><th class="fixed">操作</th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <div class="pager">
+        <span>共 18 条</span>
+        <span class="pg">‹</span><span class="pg active">1</span><span class="pg">2</span><span class="pg">›</span>
+        <span>前往</span><span class="pg">1</span><span>页</span>
+      </div>
+    </div>
+
+    <!-- 看板示例 -->
+    <div class="dashboard">
+      <div class="stat-grid">
+        <div class="card stat"><div class="ico">👤</div><div><div class="num">1,284</div><div class="ttl">总用户数</div></div></div>
+        <div class="card stat"><div class="ico">➕</div><div><div class="num">32</div><div class="ttl">今日新增</div></div></div>
+        <div class="card stat"><div class="ico">🎯</div><div><div class="num">217</div><div class="ttl">今日活跃</div></div></div>
+        <div class="card stat"><div class="ico">📊</div><div><div class="num">3,904,512</div><div class="ttl">累计训练容量(kg)</div></div></div>
+      </div>
+      <div class="card chart"><h4>用户趋势（新增 / 活跃）</h4><div class="fake-chart"></div></div>
+      <div class="card chart"><h4>用户状态分布</h4><div class="fake-chart"></div></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const rows = [
+  ['19','xss_985676','<script>alert(1)<\/script>','—','账号密码','未知','封禁','0','0','2026-10-14 21:47','2026-10-14 21:47','解封'],
+  ['18','ft_985676','功能测试用户','—','账号密码','未知','正常','0','0','2026-10-14 21:47','2026-10-14 21:47','封禁'],
+  ['17','xss_985651','<script>alert(1)<\/script>','—','账号密码','未知','正常','0','0','2026-10-14 21:47','2026-10-14 21:47','封禁'],
+  ['16','ft_985651','功能测试用户','—','账号密码','未知','正常','0','0','2026-10-14 21:46','2026-10-14 21:46','封禁'],
+  ['15','xss_985560','<script>alert(1)<\/script>','—','账号密码','未知','正常','0','0','2026-10-14 21:46','2026-10-14 21:46','封禁'],
+  ['14','ft_985560','功能测试用户','—','账号密码','未知','正常','0','0','2026-10-14 21:46','2026-10-14 21:46','封禁'],
+  ['13','xss_985366','<script>alert(1)<\/script>','—','账号密码','未知','正常','0','0','2026-10-14 21:42','2026-10-14 21:42','封禁'],
+  ['12','ft_985366','功能测试用户','—','账号密码','未知','正常','0','0','2026-10-14 21:42','2026-10-14 21:42','封禁']
+]
+const tagType = { '账号密码':'primary','正常':'success','封禁':'danger','未知':'info','男':'primary','女':'warning' }
+document.getElementById('rows').innerHTML = rows.map(r => `
+  <tr>
+    <td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td>
+    <td><span class="tag ${tagType[r[4]]}">${r[4]}</span></td>
+    <td><span class="tag ${tagType[r[5]]}">${r[5]}</span></td>
+    <td><span class="tag ${tagType[r[6]]}">${r[6]}</span></td>
+    <td>${r[7]}</td><td>${r[8]}</td><td>${r[9]}</td><td>${r[10]}</td>
+    <td class="fixed"><div class="ops">
+      <span class="op">查看详情</span>
+      <span class="op ${r[11]==='封禁'?'danger':'success'}">${r[11]}</span>
+    </div></td>
+  </tr>`).join('')
+
+// 预览页也演示「滚轮直接横向滚动」
+document.querySelector('.glass-main').addEventListener('wheel', e => {
+  const el = e.target.closest('.table-scroll')
+  if (!el || e.shiftKey || !e.deltaY) return
+  const max = el.scrollWidth - el.clientWidth
+  if ((e.deltaY > 0 && el.scrollLeft >= max - 1) || (e.deltaY < 0 && el.scrollLeft <= 1)) return
+  el.scrollLeft += e.deltaY
+  e.preventDefault()
+}, { passive: false })
+</script>
+</body>
+</html>

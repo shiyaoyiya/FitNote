@@ -11,19 +11,27 @@
         <view v-for="(item, index) in filteredTemplates" :key="'slot'+index" class="item-slot"
           :style="{ top: index * rowHeight + 'px' }"></view>
 
-        <movable-view v-for="(tpl, idx) in filteredTemplates" :key="tpl.id" direction="vertical" class="movable-item"
-          :y="itemY[idx]" :disabled="!isDragMode" :class="{ 'is-dragging': dragIdx === idx }"
-          @change="onDragMove($event, idx)" @touchend="isDragMode ? onDragEnd() : null">
+        <movable-view v-for="(tpl, idx) in filteredTemplates" :key="itemKey(tpl)" direction="vertical" class="movable-item"
+          :y="posY[itemKey(tpl)] || 0" :disabled="!isDragMode" :class="{ 'is-dragging': dragKey === itemKey(tpl) }"
+          @touchstart="onDragTouchStart($event, idx)" @touchmove="onDragTouchMove($event, idx)"
+          @touchend="onDragTouchEnd" @change="onDragMove($event, itemKey(tpl))">
           <view class="slide-wrapper">
             <view class="delete-btn-container" :style="{ display: (slideOffset[idx] || 0) < -10 ? 'flex' : 'none' }">
               <view class="delete-btn" @click.stop="handleDelete(idx)">
                 删除
               </view>
             </view>
+            <!-- 注意：卡片上的 touchstart 不能加 .stop（会编译成 catchtouchstart），
+                 否则 movable-view 收不到 touchstart，原生拖拽永远不会启动。
+                 阻止父级切 Tab 手势靠 onTouchStart 里 emit 的 slideTouchStart。 -->
             <view class="action-card" :style="{ transform: 'translateX(' + (slideOffset[idx] || 0) + 'px)' }"
-              @touchstart.stop="onTouchStart($event, idx)" @touchmove="onTouchMove($event, idx)"
-              @touchend="onTouchEnd($event, idx)" @longpress="onDragTrigger(idx)">
+              @touchstart="onTouchStart($event, idx)" @touchmove="onTouchMove($event, idx)"
+              @touchend="onTouchEnd($event, idx)">
               <view class="card-color-bar" :style="{ backgroundColor: tpl.color || '#555' }"></view>
+              <!-- 拖拽手柄：按住 100ms 即进入拖拽，比在整张卡片上长按更快更明确 -->
+              <view class="card-drag-handle" data-role="drag-handle"
+                @touchstart="onHandleTouchStart($event, idx)" @touchmove="onHandleTouchMove"
+                @touchend="onHandleTouchEnd">≡</view>
               <view class="card-info">
                 <text class="card-name">{{ tpl.name }}</text>
                 <text class="card-count">{{ tpl.actions ? tpl.actions.length : 0 }} 个动作</text>
@@ -128,8 +136,21 @@
   import {
     useDaySettingsStore
   } from '@/stores/daySettings.js'
+  import {
+    createFrameWriter
+  } from '@/utils/frameThrottle.js'
 
   const DAYDATA_PREFIX = 'fitness_daydata_'
+  // 同一对卡片 220ms 内不重复交换，避免手指停在边界时来回抖动
+  const SWAP_GUARD_MS = 220
+  // 震动节流
+  const VIBRATE_GUARD_MS = 150
+  // 长按判定：手指位移超过该值才算"在滑动"，微抖不取消长按
+  const PRESS_MOVE_TOLERANCE = 8
+  // 整张卡片长按进入拖拽的阈值（留出点击/滚动的时间）
+  const CARD_LONG_PRESS_MS = 320
+  // 按住拖拽手柄进入拖拽的阈值（更快，跟手）
+  const HANDLE_LONG_PRESS_MS = 100
 
   export default {
     emits: ['open-import-export', 'slideTouchStart', 'slideTouchEnd'],
@@ -141,12 +162,13 @@
         loading: false,
         showList: true,
         filteredTemplates: [],
-        itemY: [],
+        posY: {},          // 每个 movable-view 的 y 坐标（px），按模板 id 索引，避免下标错位
         isDragMode: false,
         isDragTriggered: false,
         hasSwapped: false,
-        dragIdx: -1,
-        lastTargetIdx: -1,
+        dragKey: '',       // 正在拖拽的模板 id
+        lastSwapKey: '',   // 上一次交换的对象（防边界抖动）
+        lastSwapTime: 0,   // 上一次交换的时间戳
         lastVibrateTime: 0,
         slideOffset: [],
         startX: 0,
@@ -154,8 +176,12 @@
         startTime: 0,
         isClick: false,
         isNavigating: false,
-        longPressTimer: null,
-        longPressThreshold: 500,
+        // —— 长按进入拖拽（自建定时器 + 位移容差，不依赖原生 longpress）——
+        pressIdx: -1,          // 当前按下的行
+        pressStartX: 0,
+        pressStartY: 0,
+        dragLongPressTimer: null,
+        handleLongPressTimer: null,
         rowHeight: 90,
         showCreatePanel: false,
         newTemplateName: '',
@@ -245,14 +271,23 @@
     },
     watch: {
       // 模板数据变化时（如从模板详情页增删动作后返回、store 重新 load），
-      // 重新同步本地列表快照，避免显示过期的动作数量
+      // 重新同步本地列表快照，避免显示过期的动作数量。
+      // 只监听数组引用（store.load() 每次都会换新引用），不再 deep：深监听会在拖拽期间
+      // 因为任何字段变化全量重算列表并重置坐标，正是拖拽卡顿的来源之一。
       'templateStore.templates': {
         handler() {
+          if (this.isDragMode) return
           this.filteredTemplates = (this.templateStore.templates || []).filter(t => !t.isAerobic)
           this.initDragState()
-        },
-        deep: true
+        }
       }
+    },
+    created() {
+      // 侧滑偏移的帧节流写入器（放实例上而非 data，避免被 setData 序列化）
+      this._slideWriter = createFrameWriter(p => this.$set(this.slideOffset, p.idx, p.x))
+      this._slideLastIdx = -1
+      this._slideLastX = 0
+      this._fromHandle = false
     },
     mounted() {
       this.loadData()
@@ -273,8 +308,17 @@
         }
       },
       initDragState() {
-        this.itemY = this.filteredTemplates.map((_, i) => i * this.rowHeight)
+        const pos = {}
+        this.filteredTemplates.forEach((tpl, i) => {
+          pos[this.itemKey(tpl)] = i * this.rowHeight
+        })
+        this.posY = pos
+        if (this._slideWriter) this._slideWriter.cancel()
         this.slideOffset = this.filteredTemplates.map(() => 0)
+      },
+      /** 列表项的稳定 key：优先 id，老数据没有 id 时退回名称 */
+      itemKey(tpl) {
+        return (tpl && (tpl.id || tpl.name)) || ''
       },
       loadCategories() {
         this.actionStore.load()
@@ -345,18 +389,19 @@
         this.startY = e.touches[0].pageY
         this.startTime = Date.now()
         this.isClick = true
+        // 本次触摸是否从拖拽手柄开始（手柄上的点击不跳转详情）
+        const role = e.target && e.target.dataset ? e.target.dataset.role : ''
+        this._fromHandle = role === 'drag-handle'
 
         if (!this.isDragMode) {
-          this.$set(this.slideOffset, idx, 0)
+          if ((this.slideOffset[idx] || 0) !== 0) this._slideWriter.flush({ idx, x: 0 })
           // 通知父组件：正在滑动卡片，禁止页面切换手势
           this.$emit('slideTouchStart')
         }
-
-        // 阻止事件冒泡到父组件的页面切换手势
-        if (e.cancelable) {
-          e.stopPropagation()
-        }
+        // 注意：这里不能调 e.stopPropagation()——movable-view 上的长按拖拽监听在祖先节点，
+        // 一旦被阻止冒泡，整张卡片的长按拖拽就失效了。父级切 Tab 已由 slideTouchStart 屏蔽。
       },
+      // 侧滑手势：偏移量走帧节流写入，每帧最多一次 setData
       onTouchMove(e, idx) {
         if (this.isDragMode) return
 
@@ -365,43 +410,52 @@
         const deltaX = currentX - this.startX
         const deltaY = currentY - this.startY
 
+        // 位移超过容差 → 取消尚未触发的长按（手指在滑动，不是在长按）
+        this.checkPressMove(currentX, currentY)
+
         if (Math.abs(deltaX) > 5 || Math.abs(deltaY) > 5) {
           this.isClick = false
         }
 
         if (Math.abs(deltaX) > Math.abs(deltaY) * 1.5) {
+          let nextX = this.slideOffset[idx] || 0
           if (deltaX < 0) {
-            this.$set(this.slideOffset, idx, Math.max(deltaX, -100))
-          } else if (deltaX > 0 && this.slideOffset[idx] < 0) {
-            this.$set(this.slideOffset, idx, Math.min(0, this.slideOffset[idx] + deltaX))
+            nextX = Math.max(deltaX, -100)
+          } else if (deltaX > 0 && nextX < 0) {
+            nextX = Math.min(0, nextX + deltaX)
           }
+          this._slideLastIdx = idx
+          this._slideLastX = nextX
+          this._slideWriter.push({ idx, x: nextX })
 
           if (e.cancelable) {
+            // 只阻止默认滚动，不阻止冒泡（movable-view 上的长按监听需要收到 touchmove）
             e.preventDefault()
-            e.stopPropagation()
           }
-        } else {
-          this.$set(this.slideOffset, idx, 0)
+        } else if ((this.slideOffset[idx] || 0) !== 0) {
+          this._slideLastIdx = idx
+          this._slideLastX = 0
+          this._slideWriter.push({ idx, x: 0 })
         }
       },
       onTouchEnd(e, idx) {
         if (this.isDragMode) return
 
         const touchDuration = Date.now() - this.startTime
+        // 用本次手势最后一次算出的偏移判定（排队中的帧写入可能还没落地）
+        const lastX = this._slideLastIdx === idx ? this._slideLastX : (this.slideOffset[idx] || 0)
 
-        if (this.isClick && touchDuration < 300 && (this.slideOffset[idx] || 0) === 0) {
+        // 从拖拽手柄开始的触摸不跳转详情
+        if (!this._fromHandle && this.isClick && touchDuration < 300 && lastX === 0) {
           setTimeout(() => {
             if (!this.isDragMode) {
               this.goToTemplateDetail(this.filteredTemplates[idx].name)
             }
           }, 50)
         }
+        this._fromHandle = false
 
-        if ((this.slideOffset[idx] || 0) < -50) {
-          this.$set(this.slideOffset, idx, -80)
-        } else {
-          this.$set(this.slideOffset, idx, 0)
-        }
+        this._slideWriter.flush({ idx, x: lastX < -50 ? -80 : 0 })
 
         this.isClick = false
         this.startX = 0
@@ -410,73 +464,153 @@
         // 通知父组件：卡片滑动结束，恢复页面切换手势
         this.$emit('slideTouchEnd')
       },
+      // ===== 长按进入拖拽（自建定时器 + 位移容差）=====
+      /** 清掉尚未触发的长按定时器 */
+      clearDragTimers() {
+        if (this.dragLongPressTimer) {
+          clearTimeout(this.dragLongPressTimer)
+          this.dragLongPressTimer = null
+        }
+        if (this.handleLongPressTimer) {
+          clearTimeout(this.handleLongPressTimer)
+          this.handleLongPressTimer = null
+        }
+      },
+      /** 手指位移超过容差 → 说明用户在滑动，取消长按；微抖不取消 */
+      checkPressMove(x, y) {
+        if (Math.abs(x - this.pressStartX) > PRESS_MOVE_TOLERANCE ||
+          Math.abs(y - this.pressStartY) > PRESS_MOVE_TOLERANCE) {
+          this.clearDragTimers()
+        }
+      },
+      /** movable-view 上的触摸：整张卡片长按 320ms 进入拖拽 */
+      onDragTouchStart(e, idx) {
+        if (this.isDragMode) return
+        const t = e.touches && e.touches[0]
+        if (!t) return
+        this.pressIdx = idx
+        this.pressStartX = t.pageX
+        this.pressStartY = t.pageY
+        // 只清自己的定时器：手柄的 100ms 定时器可能刚由子节点设好
+        if (this.dragLongPressTimer) clearTimeout(this.dragLongPressTimer)
+        this.dragLongPressTimer = setTimeout(() => {
+          this.dragLongPressTimer = null
+          this.onDragTrigger(this.pressIdx)
+        }, CARD_LONG_PRESS_MS)
+      },
+      onDragTouchMove(e) {
+        if (this.isDragMode) return
+        const t = e.touches && e.touches[0]
+        if (!t) return
+        this.checkPressMove(t.pageX, t.pageY)
+      },
+      onDragTouchEnd() {
+        this.clearDragTimers()
+        this.pressIdx = -1
+        if (this.isDragMode) this.onDragEnd()
+      },
+      /** 拖拽手柄：按住 100ms 即进入拖拽 */
+      onHandleTouchStart(e, idx) {
+        if (this.isDragMode) return
+        const t = e.touches && e.touches[0]
+        if (!t) return
+        this.pressIdx = idx
+        this.pressStartX = t.pageX
+        this.pressStartY = t.pageY
+        if (this.handleLongPressTimer) clearTimeout(this.handleLongPressTimer)
+        this.handleLongPressTimer = setTimeout(() => {
+          this.handleLongPressTimer = null
+          this.onDragTrigger(this.pressIdx)
+        }, HANDLE_LONG_PRESS_MS)
+      },
+      onHandleTouchMove(e) {
+        if (this.isDragMode) return
+        const t = e.touches && e.touches[0]
+        if (!t) return
+        this.checkPressMove(t.pageX, t.pageY)
+      },
+      onHandleTouchEnd() {
+        if (this.handleLongPressTimer) {
+          clearTimeout(this.handleLongPressTimer)
+          this.handleLongPressTimer = null
+        }
+      },
       onDragTrigger(idx) {
+        if (this.isDragMode) return
+        const tpl = this.filteredTemplates[idx]
+        if (!tpl) return
+        this.clearDragTimers()
         this.isDragTriggered = true
         this.hasSwapped = false
-        this.dragIdx = idx
+        this.dragKey = this.itemKey(tpl)
         this.isDragMode = true
+        this.lastSwapKey = ''
+        this.lastSwapTime = 0
+        this.lastVibrateTime = Date.now()
         uni.vibrateShort()
-        this.$set(this.slideOffset, idx, 0)
+        if ((this.slideOffset[idx] || 0) !== 0) this._slideWriter.flush({ idx, x: 0 })
       },
-      onDragMove(e, idx) {
-        if (!this.isDragMode || this.dragIdx !== idx) return
+      // 拖拽中（每帧触发）：超过半行高才交换；拖动项的 y 交给 movable-view 原生跟随手指，
+      // 逻辑线程不回写、不 setData。拖拽期间只改本地列表顺序，不写 store、不落盘，
+      // 松手时一次性提交并保存（避免每次交换都同步写 storage 卡住主线程）。
+      onDragMove(e, key) {
+        if (!this.isDragMode || this.dragKey !== key) return
 
-        const currentY = e.detail.y
-        const baseY = idx * this.rowHeight
-        const offsetY = currentY - baseY
+        const idx = this.filteredTemplates.findIndex(t => this.itemKey(t) === key)
+        if (idx === -1) return
+        const offsetY = e.detail.y - idx * this.rowHeight
 
         const shouldSwapDown = offsetY > this.rowHeight * 0.5 && idx < this.filteredTemplates.length - 1
         const shouldSwapUp = offsetY < -this.rowHeight * 0.5 && idx > 0
+        if (!shouldSwapDown && !shouldSwapUp) return
 
-        if (shouldSwapDown || shouldSwapUp) {
-          const targetIdx = shouldSwapDown ? idx + 1 : idx - 1
+        const targetIdx = shouldSwapDown ? idx + 1 : idx - 1
+        const other = this.filteredTemplates[targetIdx]
+        const otherKey = this.itemKey(other)
+        const now = Date.now()
+        // 同一对卡片短时间内不反复交换，避免手指停在边界时来回抖动
+        if (otherKey === this.lastSwapKey && now - this.lastSwapTime < SWAP_GUARD_MS) return
+        this.lastSwapKey = otherKey
+        this.lastSwapTime = now
+        this.hasSwapped = true
 
-          if (targetIdx === this.lastTargetIdx) return
-          this.lastTargetIdx = targetIdx
-          this.hasSwapped = true
+        const list = [...this.filteredTemplates]
+        list[idx] = other
+        list[targetIdx] = this.filteredTemplates[idx]
+        this.filteredTemplates = list
 
-          const globalIdx = this.templateStore.templates.findIndex(t => t.id === this.filteredTemplates[idx].id)
-          const targetGlobalIdx = this.templateStore.templates.findIndex(t => t.id === this.filteredTemplates[targetIdx]
-            .id)
-          if (globalIdx !== -1 && targetGlobalIdx !== -1) {
-            const arr = this.templateStore.templates.slice();
-            [arr[globalIdx], arr[targetGlobalIdx]] = [arr[targetGlobalIdx], arr[globalIdx]]
-            this.templateStore.templates = arr
-            this.templateStore.save()
-            this.filteredTemplates = (this.templateStore.templates || []).filter(t => !t.isAerobic)
-          }
+        // 只把被挤走的那一行移到空出来的槽位；拖动项的 posY 不动，继续跟手
+        this.$set(this.posY, otherKey, idx * this.rowHeight)
 
-          this.dragIdx = targetIdx
-          this.smoothUpdatePositions()
-
-          const now = Date.now()
-          if (now - this.lastVibrateTime > 150) {
-            uni.vibrateShort()
-            this.lastVibrateTime = now
-          }
-        } else {
-          const minY = 0
-          const maxY = (this.filteredTemplates.length - 1) * this.rowHeight
-          const clampedY = Math.max(minY, Math.min(currentY, maxY))
-          this.$set(this.itemY, idx, clampedY)
+        if (now - this.lastVibrateTime > VIBRATE_GUARD_MS) {
+          uni.vibrateShort()
+          this.lastVibrateTime = now
         }
       },
-      smoothUpdatePositions() {
-        for (let i = 0; i < this.filteredTemplates.length; i++) {
-          this.$set(this.itemY, i, i * this.rowHeight)
-        }
+      /** 把本地列表顺序写回 store：非有氧模板按新顺序填回它们原先占据的槽位，有氧模板位置不动 */
+      commitOrderToStore() {
+        const store = this.templateStore.templates || []
+        const slots = []
+        store.forEach((t, i) => {
+          if (!t.isAerobic) slots.push(i)
+        })
+        const next = store.slice()
+        this.filteredTemplates.forEach((tpl, i) => {
+          if (slots[i] !== undefined) next[slots[i]] = tpl
+        })
+        this.templateStore.templates = next
+        this.templateStore.save()
       },
       onDragEnd() {
         if (!this.isDragTriggered) return
 
         this.isDragMode = false
-        this.dragIdx = -1
-        this.lastTargetIdx = -1
+        this.dragKey = ''
+        this.lastSwapKey = ''
 
-        if (this.isDragTriggered) {
-          this.initDragState()
-          this.templateStore.save()
-        }
+        // 松手才落盘：顺序确实变了才写 store
+        if (this.hasSwapped) this.commitOrderToStore()
+        this.initDragState()
 
         this.isDragTriggered = false
         this.hasSwapped = false
@@ -509,7 +643,7 @@
                 duration: 1500
               })
             } else {
-              this.$set(this.slideOffset, filteredIdx, 0)
+              this._slideWriter.flush({ idx: filteredIdx, x: 0 })
               uni.showToast({
                 title: '已取消删除',
                 icon: 'none',
@@ -551,10 +685,8 @@
       },
     },
     beforeDestroy() {
-      if (this.longPressTimer) {
-        clearTimeout(this.longPressTimer)
-        this.longPressTimer = null
-      }
+      this.clearDragTimers()
+      if (this._slideWriter) this._slideWriter.cancel()
     }
   }
 </script>
@@ -715,6 +847,15 @@
     font-size: 36rpx;
     color: var(--text-placeholder);
     padding: 28rpx 24rpx;
+    flex-shrink: 0;
+  }
+
+  /* 拖拽手柄：按住 100ms 进入拖拽排序 */
+  .card-drag-handle {
+    font-size: 36rpx;
+    line-height: 1;
+    color: var(--text-muted);
+    padding: 28rpx 6rpx 28rpx 16rpx;
     flex-shrink: 0;
   }
 

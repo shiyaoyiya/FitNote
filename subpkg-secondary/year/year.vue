@@ -49,34 +49,12 @@
               <text class="weekday-sm">六</text>
             </view>
 
-            <!-- 当月天数网格：有训练则按模板色填背景，今天蓝色高亮 -->
+            <!-- 当月天数网格：格子样式与文字色都预先算进数据结构，
+                 模板里不再调用任何方法（原来每格最多 3 次方法调用 × 420 格） -->
             <view class="month-days-grid">
-              <view v-for="date in monthObj.days" :key="date.key" class="day-cell-sm"
-                :style="!date.empty ? getCellStyle(date.full) : {}">
-                <!-- 1. 空格子（月初前置/月末后置占位） -->
-                <template v-if="date.empty">
-                </template>
-
-                <!-- 2. 今天：文字白色（背景由 getCellStyle 给色） -->
-                <template v-else-if="date.isToday">
-                  <text class="day-text-sm" style="color: #FFFFFF;">
-                    {{ date.day }}
-                  </text>
-                </template>
-
-                <!-- 3. 有训练颜色的日期：背景用模板色，文字用计算出的对比色（黑/白） -->
-                <template v-else-if="getTemplateColor(date.full)">
-                  <text class="day-text-sm" :style="{ color: getContrastColor(getTemplateColor(date.full)) }">
-                    {{ date.day }}
-                  </text>
-                </template>
-
-                <!-- 4. 普通无训练日期：文字继承默认色 -->
-                <template v-else>
-                  <text class="day-text-sm">{{ date.day }}</text>
-                </template>
+              <view v-for="date in monthObj.days" :key="date.key" class="day-cell-sm" :style="date.cellStyle">
+                <text v-if="!date.empty" class="day-text-sm" :style="{ color: date.textColor }">{{ date.day }}</text>
               </view>
-
             </view>
           </view>
         </view>
@@ -94,6 +72,16 @@
   import {
     useDaySettingsStore
   } from '@/stores/daySettings.js';
+  import {
+    afterFirstPaint,
+    runChunked
+  } from '@/utils/pageLoad.js';
+  import {
+    getDayDataDates
+  } from '@/utils/dayKeys.js';
+
+  // 页面转场动画约 300ms：重活等动画结束再跑，点击入口才能"立刻进去"
+  const TRANSITION_MS = 350;
 
   export default {
     data() {
@@ -104,11 +92,9 @@
         todayYear: new Date().getFullYear(),   // 今天所属年/月（用于高亮"今天"和本月标签）
         todayMonth: new Date().getMonth(),
         DAYDATA_PREFIX: 'fitness_daydata_',
-        templateColorCache: new Map(), // 日期→模板色 缓存，避免逐格重复读 storage
         dayDataCacheStore: null,
         earliestYear: null, // 本地训练数据中最早的年份（懒加载下限）
         lastKnownDates: '', // 用于检测训练数据变化的标记
-        loadedYears: new Set(), // 已加载进 yearList 的年份
         // ===== 整屏吸附效果相关 =====
         scrollTop: 0,   // 程序控制的滚动位置（用于 snapTo 吸附动画）
         isSnapping: false, // 吸附动画进行中锁定，期间不响应新的吸附判定
@@ -117,52 +103,57 @@
         snapTimer: null,   // 吸附锁定时长兜底
       };
     },
-    /** 页面加载：初始化 store 索引，从今年开始加载第一年数据 */
+    created() {
+      // 非响应式实例字段：避免被 setData 序列化、也避免大 Map/Set 走响应式代理
+      this._existingDates = null;  // 真正存在 daydata 键的日期集合（一次 getStorageInfoSync 得出）
+      this._statTasks = [];        // 分片统计任务，卸载时统一 cancel
+      this._globalTplCache = null; // 全局模板表缓存（原来每个日期都读一次 storage）
+      this._dayObjMap = new Map(); // 日期 → 格子对象，分片上色时直接定位
+      this._entered = false;       // 是否已经进入过一次（首次 onShow 不重复计算）
+      this.templateColorCache = new Map(); // 日期→模板色 缓存（不进 data，避免 400 次代理读写）
+      this.loadedYears = new Set();        // 已加载进 yearList 的年份
+      this._deferTimers = [];              // 推迟执行的重活定时器，卸载时统一取消
+    },
+    /**
+     * 页面加载：只做"轻活"——索引、日历骨架，立刻出第一帧；
+     * 颜色与训练天数等重活放到首帧之后分片执行（见 scheduleYearStats）。
+     */
     onLoad(options) {
-      console.log('年页面开始加载');
-
+      // 只保留单键读取的轻活（避免主题闪烁）；其余全部推到转场动画之后
       this.daySettingsStore.load()
 
-      uni.showLoading({
-        title: '加载中...',
-        mask: true
-      });
-
       this.dayDataCacheStore = useDayDataCacheStore();
-      // 清空 store 缓存，防止跨页面缓存污染导致读取到旧数据
-      this.dayDataCacheStore.clearCache();
-      this.dayDataCacheStore.loadIndex();
-
       uni.setNavigationBarTitle({
         title: '年度总览'
       });
 
-      // 兜底：一屏高度先用系统窗口高度
-      this.sectionHeight = uni.getSystemInfoSync().windowHeight;
-
-      // 获取最早年份
-      this.earliestYear = this.dayDataCacheStore.getEarliestYear();
-      // 初始加载当前年份
-      this.loadedYears = new Set();
-      this.loadNextYear(() => {
-        // 等待 Vue 渲染完成后再隐藏 loading
-        this.$nextTick(() => {
-          uni.hideLoading();
-        });
+      // 首屏：只同步搭日历骨架（纯计算、零 storage 读取、零系统信息读取），立刻出第一帧
+      this.appendYearSkeleton(this.currentYear);
+      // 重活（索引 / 键集合 / 系统高度 / 颜色统计）统一推到转场动画结束之后：
+      // onLoad 里任何一次 getStorageInfoSync / getSystemInfoSync 都是同步阻塞，
+      // 会让"点击 → 页面出现"整段卡住，必须移出首屏路径。
+      this.deferHeavy(() => {
+        this.loadHeavyInit();
       });
     },
-
-    /** 从训练日页返回时：强制重建索引、清颜色缓存、重算当年列表，保证数据最新 */
+    /** 从训练日页返回时：重建索引、清颜色缓存、重算已加载年份（分片执行，不阻塞首帧） */
     onShow() {
-      // 重新加载索引（强制刷新，确保显示最新数据）
-      if (this.dayDataCacheStore) {
-        // 清空 store 的日数据缓存，强制重新从 storage 读取
-        this.dayDataCacheStore.clearCache();
+      // 首次进入由 onLoad 负责，这里不重复计算
+      if (!this._entered) {
+        this._entered = true;
+        return;
+      }
+      if (!this.dayDataCacheStore) return;
+
+      // 返回时的重活同样推到转场动画之后，避免返回动画被同步 storage 读取卡住
+      this.deferHeavy(() => {
         // 强制重建索引，而不是使用缓存的索引
         this.dayDataCacheStore.buildIndex();
-        // 每次回来都清空颜色缓存，确保显示最新数据
+        // 每次回来都清空颜色缓存与全局模板缓存，确保显示最新数据
+        //（日数据本身不用清：外部写入已由脏标记作废对应日期）
         this.templateColorCache.clear();
-        console.log('年页面 onShow，清空数据缓存，重建索引，清空颜色缓存');
+        this._globalTplCache = null;
+        this.buildExistingDateSet();
 
         // 更新最早年份（可能变化）
         const newEarliestYear = this.dayDataCacheStore.getEarliestYear();
@@ -170,11 +161,11 @@
           this.earliestYear = newEarliestYear;
         }
 
-        // 重新加载当前年份数据，确保 UI 刷新
+        // 重新加载已加载年份：骨架立刻重建，统计分片补齐
         if (this.yearList.length > 0) {
-          this.rebuildYearList();
+          this.rebuildYearList(true);
         }
-      }
+      });
     },
 
     /** 页面布局完成后：用实际 scroll-view 高度校准一屏高度，吸附边界才准 */
@@ -185,46 +176,216 @@
 
     /** 离开页面：清理吸附定时器、释放数据，避免内存占用 */
     onUnload() {
-      // 离开页面时清空缓存，确保下次进入时重新计算
       if (this.snapTimer) {
         clearTimeout(this.snapTimer);
         this.snapTimer = null;
       }
+      // 取消还在排队的推迟重活
+      if (this._deferTimers && this._deferTimers.length) {
+        this._deferTimers.forEach(t => clearTimeout(t));
+        this._deferTimers = [];
+      }
+      // 中止所有还在排队分片统计任务
+      this.cancelStatTasks();
       this.isSnapping = false;
       this.yearList = [];
       this.loadedYears.clear();
       this.templateColorCache.clear();
+      this._dayObjMap.clear();
+      this._existingDates = null;
+      this._globalTplCache = null;
     },
 
     methods: {
-      /** 数据变化后重建：保留已加载年份集合，逐个重新算月份结构与训练天数 */
-      // 重新构建年份列表（用于数据更新后刷新UI）
-      rebuildYearList() {
-        console.log('重建年份列表');
-        // 保存已加载的年份集合
-        const yearsToRebuild = [...this.loadedYears];
-        // 清空现有数据
-        this.yearList = [];
-        // 重新构建每个年份的数据
-        yearsToRebuild.forEach(year => {
-          const months = this.buildBasicMonthStructure(year);
-          this.yearList.push({
-            year: year,
-            months,
-            totalDays: this.countYearTrainingDays(year)
-          });
+      /**
+       * 把重活推迟到转场动画结束之后执行（并记录句柄，页面卸载时统一取消，
+       * 避免回调打在已经销毁的实例上）。
+       */
+      deferHeavy(fn) {
+        this._deferTimers.push(afterFirstPaint(fn, TRANSITION_MS));
+      },
+
+      /**
+       * 首屏之后的重活（转场动画播完才跑）：
+       * 索引、存在数据的日期集合、系统窗口高度、该年颜色与训练天数统计。
+       * 全部不在 onLoad 里，避免同步 storage / 系统信息读取卡住页面进入。
+       */
+      loadHeavyInit() {
+        try {
+          this.dayDataCacheStore.loadIndex();
+          this.earliestYear = this.dayDataCacheStore.getEarliestYear();
+        } catch (e) {}
+        // 存在数据的日期集合：后续只读这些日期，避免对 365 个空日期做无效同步读取
+        this.buildExistingDateSet();
+        // 兜底：一屏高度（getWindowInfo 比 getSystemInfoSync 快得多；再不行留给 onReady 实测）
+        this.sectionHeight = this.getWindowHeight();
+        this.scheduleYearStats(this.currentYear);
+      },
+
+      /** 取窗口高度：优先用轻量的 getWindowInfo，避免 getSystemInfoSync 的同步开销 */
+      getWindowHeight() {
+        try {
+          if (typeof uni.getWindowInfo === 'function') {
+            const info = uni.getWindowInfo();
+            if (info && info.windowHeight) return info.windowHeight;
+          }
+        } catch (e) {}
+        try {
+          return uni.getSystemInfoSync().windowHeight || 0;
+        } catch (e) {
+          return 0;
+        }
+      },
+
+      /**
+       * 构建"真正存在 daydata 键"的日期集合。
+       * 走 utils/dayKeys.js 的共享枚举缓存（首页后台预热已枚举过一次），
+       * 命中时零 storage 读取；不再自己同步遍历全部键（400+ 键时几百毫秒）。
+       */
+      buildExistingDateSet() {
+        try {
+          this._existingDates = new Set(getDayDataDates());
+        } catch (e) {
+          // 拿不到键集合就不过滤，退回逐日读取
+          this._existingDates = null;
+        }
+      },
+
+      /** 中止所有排队中的分片统计任务（页面卸载 / 重建前调用） */
+      cancelStatTasks() {
+        if (this._statTasks && this._statTasks.length) {
+          this._statTasks.forEach(t => t.cancel());
+        }
+        this._statTasks = [];
+      },
+
+      /** 取某年需要统计的日期列表：优先用"存在数据的日期集合"，兜底按日历逐日 */
+      getYearDates(year) {
+        const prefix = `${year}-`;
+        if (this._existingDates) {
+          const out = [];
+          for (const d of this._existingDates) {
+            if (d.startsWith(prefix)) out.push(d);
+          }
+          return out.sort();
+        }
+        const out = [];
+        for (let m = 0; m < 12; m++) {
+          const monthDays = new Date(year, m + 1, 0).getDate();
+          for (let d = 1; d <= monthDays; d++) {
+            out.push(this.formatDate(new Date(year, m, d)));
+          }
+        }
+        return out;
+      },
+
+      /**
+       * 追加一年的日历骨架（同步、零 storage 读取）：月份格子结构立刻可渲染，
+       * 训练天数先给 0，由 scheduleYearStats 分片补齐。
+       */
+      appendYearSkeleton(year) {
+        const months = this.buildBasicMonthStructure(year);
+        this.loadedYears.add(year);
+        this.yearList.push({
+          year: year,
+          months,
+          totalDays: 0
         });
         // 按年份排序（新的在前面）
         this.yearList.sort((a, b) => b.year - a.year);
+        // 登记日期 → 格子对象，供分片上色时直接定位。
+        // 注意：必须从响应式数组里「读回来」再登记，这样拿到的是响应式代理，
+        // 之后改 color/cellStyle 才会触发重渲染（直接存原始对象改值不会触发）。
+        const entry = this.yearList.find(y => y.year === year);
+        if (entry) {
+          entry.months.forEach(m => {
+            m.days.forEach(d => {
+              if (!d.empty) this._dayObjMap.set(d.full, d);
+            });
+          });
+        }
+      },
+
+      /**
+       * 给某个日期格子上色（把颜色/文字色/背景写进格子对象，模板零方法调用）：
+       * 今天固定白字 + 有色用色、无色默认蓝；其他日期有色才填色并按亮度选黑/白字。
+       * 返回该天的模板色（空串表示无训练数据）。
+       */
+      applyDayColor(dayObj) {
+        if (dayObj.empty) return '';
+        const color = this.getTemplateColor(dayObj.full);
+        dayObj.color = color;
+        if (dayObj.isToday) {
+          dayObj.cellStyle = {
+            backgroundColor: color || '#0d82cf'
+          };
+          dayObj.textColor = '#FFFFFF';
+        } else if (color) {
+          dayObj.cellStyle = {
+            backgroundColor: color
+          };
+          dayObj.textColor = this.getContrastColor(color);
+        } else {
+          dayObj.cellStyle = {};
+          dayObj.textColor = '';
+        }
+        return color;
+      },
+
+      /**
+       * 分片统计某年的训练天数并预热颜色缓存：
+       * 只遍历真正有数据的日期，片与片之间让出事件循环，页面先出图、数字渐进更新。
+       */
+      scheduleYearStats(year) {
+        const entry = this.yearList.find(y => y.year === year);
+        if (!entry) return;
+        const dates = this.getYearDates(year);
+        let count = 0;
+        const task = runChunked(dates, {
+          chunkSize: 25,
+          onItem: (dateStr) => {
+            const dayObj = this._dayObjMap.get(dateStr);
+            const color = dayObj ? this.applyDayColor(dayObj) : this.getTemplateColor(dateStr);
+            if (color) {
+              count++;
+              entry.totalDays = count;
+            }
+          },
+          onDone: () => {
+            entry.totalDays = count;
+          }
+        });
+        this._statTasks.push(task);
+      },
+
+      /** 数据变化后重建：保留已加载年份集合，骨架立刻重建，统计分片补齐 */
+      rebuildYearList(immediate = false) {
+        const yearsToRebuild = [...this.loadedYears];
+        this.cancelStatTasks();
+        this._dayObjMap.clear();
+        this.yearList = [];
+        yearsToRebuild.forEach(year => {
+          this.appendYearSkeleton(year);
+        });
+        // 重活放到转场动画结束之后，避免返回时卡一下；
+        // 已经在延迟回调里时（immediate）就直接开算
+        const run = () => {
+          yearsToRebuild.forEach(year => {
+            this.scheduleYearStats(year);
+          });
+        };
+        if (immediate) {
+          run();
+        } else {
+          this.deferHeavy(run);
+        }
       },
 
       /**
        * 懒加载下一个更早的年份：从 currentYear 往前找第一个未加载的年份，
-       * 构建 12 个月结构 + 统计该年训练天数，追加到列表并按年降序排序。
+       * 先追加骨架（立刻可见），再分片统计训练天数。
        */
-      // 懒加载下一个年份
       loadNextYear(callback = null) {
-        // 从当前年份往下加载，直到最早年份
         if (this.earliestYear === null) {
           this.earliestYear = this.dayDataCacheStore.getEarliestYear();
         }
@@ -237,30 +398,13 @@
 
         // 如果没有更多年份需要加载，停止
         if (yearToLoad < this.earliestYear || this.loadedYears.has(yearToLoad)) {
-          console.log('所有年份已加载完成');
           if (callback) callback();
           return;
         }
 
-        console.log(`懒加载年份: ${yearToLoad}`);
+        this.appendYearSkeleton(yearToLoad);
+        this.scheduleYearStats(yearToLoad);
 
-        // 构建月份数据
-        const months = this.buildBasicMonthStructure(yearToLoad);
-
-        // 添加到列表（保持年份从新到旧排序）
-        this.yearList.push({
-          year: yearToLoad,
-          months,
-          totalDays: this.countYearTrainingDays(yearToLoad)
-        });
-
-        // 标记为已加载
-        this.loadedYears.add(yearToLoad);
-
-        // 按年份排序（新的在前面）
-        this.yearList.sort((a, b) => b.year - a.year);
-
-        // 执行回调
         if (callback) callback();
       },
 
@@ -288,11 +432,14 @@
             days.push({
               day: null,
               empty: true,
-              key: `empty-pre-${year}-${m}-${i}` // 单独key防止Vue复用错乱
+              key: `empty-pre-${year}-${m}-${i}`, // 单独key防止Vue复用错乱
+              color: '',
+              textColor: '',
+              cellStyle: {},
             });
           }
 
-          // 2. 添加当月日期
+          // 2. 添加当月日期（颜色/文字色/格子样式先留空，由 applyDayColor 填充）
           for (let d = 1; d <= monthDays; d++) {
             const dt = new Date(year, m, d);
             const fullDate = this.formatDate(dt);
@@ -301,7 +448,10 @@
               full: fullDate,
               empty: false,
               isToday: fullDate === todayStr,
-              key: `day-${year}-${m}-${d}`
+              key: `day-${year}-${m}-${d}`,
+              color: '',
+              textColor: '',
+              cellStyle: {},
             });
           }
 
@@ -311,7 +461,10 @@
             days.push({
               day: null,
               empty: true,
-              key: `empty-post-${year}-${m}-${i}`
+              key: `empty-post-${year}-${m}-${i}`,
+              color: '',
+              textColor: '',
+              cellStyle: {},
             });
           }
 
@@ -380,6 +533,13 @@
           return this.templateColorCache.get(fullDate);
         }
 
+        // 该日期根本没有 daydata 键 → 必然没有颜色，直接缓存空串，
+        // 省掉一次同步 storage 读取（原来 365 天每天都读一次）
+        if (this._existingDates && !this._existingDates.has(fullDate)) {
+          this.templateColorCache.set(fullDate, '');
+          return '';
+        }
+
         // 使用store缓存获取数据
         const dayData = this.dayDataCacheStore.getDayData(fullDate);
         let color = '';
@@ -403,8 +563,8 @@
             if (tplData && tplData.color) {
               color = tplData.color;
             } else {
-              // 如果日期数据中没有颜色，尝试从全局模板中查找
-              const tplArr = uni.getStorageSync('fitness_templates') || [];
+              // 如果日期数据中没有颜色，尝试从全局模板中查找（全局模板表只读一次并缓存）
+              const tplArr = this.getGlobalTemplates();
               const globalTpl = tplArr.find(t => t.name === lastTplName);
               if (globalTpl && globalTpl.color) {
                 color = globalTpl.color;
@@ -424,6 +584,20 @@
 
         this.templateColorCache.set(fullDate, color);
         return color;
+      },
+
+      /** 全局模板表（fitness_templates）：整页只读一次 storage，避免逐日期重复读 */
+      getGlobalTemplates() {
+        if (this._globalTplCache) {
+          return this._globalTplCache;
+        }
+        try {
+          const arr = uni.getStorageSync('fitness_templates');
+          this._globalTplCache = Array.isArray(arr) ? arr : [];
+        } catch (e) {
+          this._globalTplCache = [];
+        }
+        return this._globalTplCache;
       },
 
       /**
@@ -449,45 +623,16 @@
         return brightness > 128 ? '#333333' : '#FFFFFF';
       },
       /**
-       * 统计某年训练总天数：遍历当年 365/366 天，
+       * 统计某年训练总天数（同步版，兜底用）：遍历当年 365/366 天，
        * getTemplateColor 返回非空（即有训练数据）的天数累加。
+       * 常规路径走 scheduleYearStats（只遍历有数据的日期 + 分片），这里仅保留给外部调用。
        */
-      // 计算指定年份的训练总天数（有颜色格子 = 有训练数据）
       countYearTrainingDays(year) {
         let total = 0;
-        // 遍历当年12个月
-        for (let month = 0; month < 12; month++) {
-          // 获取当月总天数
-          const monthDays = new Date(year, month + 1, 0).getDate();
-          // 遍历当月每一天
-          for (let day = 1; day <= monthDays; day++) {
-            const fullDate = this.formatDate(new Date(year, month, day));
-            // 有颜色 = 有训练数据，计数+1
-            if (this.getTemplateColor(fullDate)) {
-              total++;
-            }
-          }
+        for (const dateStr of this.getYearDates(year)) {
+          if (this.getTemplateColor(dateStr)) total++;
         }
         return total;
-      },
-      /** 日期格子背景：今天固定高亮（有色用色、无色默认蓝），其他日期有训练色则填色 */
-      getCellStyle(fullDate) {
-        const todayStr = this.formatDate(new Date());
-        const color = this.getTemplateColor(fullDate);
-
-        // 今天有颜色：用颜色
-        if (fullDate === todayStr && color) return {
-          backgroundColor: color
-        };
-        // 今天无颜色：默认蓝色高亮（修复丢失的功能）
-        if (fullDate === todayStr) return {
-          backgroundColor: '#0d82cf'
-        };
-        // 普通日期有颜色
-        if (color) return {
-          backgroundColor: color
-        };
-        return {};
       },
       /** 本月的月份标签高亮为蓝色 */
       getMonthLabelStyle(year, monthIndex) {

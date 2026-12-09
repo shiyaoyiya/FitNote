@@ -22,70 +22,57 @@ export const useTemplateStore = defineStore('template', {
         console.error('加载模板数据失败:', e)
         this.templates = []
       }
-      console.log('【模板加载】处理后templates:', this.templates)
 
-      // 兼容老数据：如果模板没有 id 或 id 无效，则给它补 id
-      // 注意：id 必须放在 ...t 之后，否则 t.id=null 会覆盖生成的 id
+      // 兼容老数据 + 去重，合并成一次遍历（原来两次 .map 会产生两轮全量新数组，
+      // 每次 load 都让所有依赖 templates 的组件整列表重渲染）：
+      //   ① 没有 id / id 无效 → 补一个；② id 重复 → 后出现的重新生成
       let patched = false
-      this.templates = this.templates.map(t => {
-        if (!t || !t.id) {
-          patched = true
-          const { id: _oldId, ...rest } = t || {}
-          return {
-            ...rest,
-            id: String(Date.now()) + Math.random().toString(36).slice(2),
-          }
-        }
-        return t
-      })
-
-      // 去重：如果存在重复 id，保留第一个，后续的重新生成 id
       const seenIds = new Set()
-      this.templates = this.templates.map(t => {
-        if (seenIds.has(t.id)) {
+      for (let i = 0; i < this.templates.length; i++) {
+        const t = this.templates[i]
+        if (!t || !t.id) {
+          // 注意：id 必须放在 ...rest 之后，否则 t.id=null 会覆盖生成的 id
+          const { id: _oldId, ...rest } = t || {}
+          const newId = String(Date.now()) + Math.random().toString(36).slice(2)
+          this.templates[i] = {
+            ...rest,
+            id: newId,
+          }
           patched = true
-          return { ...t, id: String(Date.now()) + Math.random().toString(36).slice(2) }
+          seenIds.add(newId)
+          continue
         }
-        seenIds.add(t.id)
-        return t
-      })
+        if (seenIds.has(t.id)) {
+          this.templates[i] = { ...t, id: String(Date.now()) + Math.random().toString(36).slice(2) }
+          patched = true
+        }
+        seenIds.add(this.templates[i].id)
+      }
 
       if (patched) {
-        console.log('【模板加载】补全/去重了模板ID，开始保存')
         this.save()
       }
     },
     save() {
-      console.log('【模板保存】当前templates数据:', this.templates) // 关键：看保存的是不是空数组/只有新动作的模板
       uni.setStorageSync(STORAGE_KEY, this.templates)
-      console.log('【模板保存】已写入本地存储，key:', STORAGE_KEY)
     },
 
 
     /** 在模板动作列表尾部添加一个动作 */
     addAction(templateName, actionName) {
-      console.log('【添加动作】开始，模板名:', templateName, '动作名:', actionName)
-      console.log('【添加动作】当前templates:', this.templates)
-
       // 兜底：如果 templates 为空，先尝试加载本地数据
       if (this.templates.length === 0) {
-        console.log('【添加动作】templates为空，尝试重新加载')
         this.load()
-        console.log('【添加动作】重新加载后templates:', this.templates)
       }
 
       const tpl = this.templates.find(t => t.name === templateName)
       if (!tpl) {
-        console.log('【添加动作】未找到模板:', templateName) // 关键：看是否找得到原有模板
         return
       }
 
       if (actionName && !tpl.actions.includes(actionName)) {
         tpl.actions.push(actionName)
-        console.log('【添加动作】成功，更新后模板:', tpl)
         this.save()
-      } else {
-        console.log('【添加动作】动作为空或已存在:', actionName)
       }
     },
 

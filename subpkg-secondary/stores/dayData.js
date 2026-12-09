@@ -2,6 +2,9 @@
 import {
   defineStore
 } from 'pinia'
+import {
+  markDateDirty
+} from '@/utils/dataVersion.js'
 
 const DAYDATA_PREFIX = 'fitness_daydata_'
 
@@ -35,6 +38,8 @@ export const useDayDataStore = defineStore('dayData', {
           ...this.dayData
         }
       )
+      // 绕过 dayDataCacheStore 直写 storage：打脏标记，避免其内存缓存读到旧数据
+      markDateDirty(this.date)
     },
     chooseTemplate(tpl) {
       // add to templates[] & actionOrder

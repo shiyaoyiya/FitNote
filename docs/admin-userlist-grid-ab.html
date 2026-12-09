@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>列宽方案对比</title>
+<style>
+  :root {
+    --bg: #0B0D12;
+    --surface: #14161C;
+    --line: rgba(255,255,255,.07);
+    --line-solid: rgba(255,255,255,.09);
+    --text: #E8EDF5;
+    --text-2: #A8B5CC;
+    --text-3: #6B7A94;
+    --accent: #4C8DFF;
+    --accent-soft: rgba(76,141,255,.12);
+    --danger: #F04438;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { padding: 16px 24px 40px; background: var(--bg); color: var(--text);
+    font: 14px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  .wrap { max-width: 1320px; margin: 0 auto; }
+  .label { font-size: 12px; color: var(--text-3); padding: 16px 2px 8px; letter-spacing: .3px; }
+
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  .list-head { height: 38px; font-size: 12px; font-weight: 600; color: var(--text-3); border-bottom: 1px solid var(--line-solid); }
+  .row { min-height: 62px; }
+  .row + .row { border-top: 1px solid rgba(255,255,255,.05); }
+
+  .who { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .avatar { width: 34px; height: 34px; flex: none; border-radius: 8px; background: var(--accent-soft);
+    color: var(--accent); display: grid; place-items: center; font-weight: 650; font-size: 13px; }
+  .who-text { min-width: 0; }
+  .t1, .t2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .t1 { font-weight: 600; }
+  .t2 { font-size: 12.5px; color: var(--text-3); }
+  .meta { font-size: 13px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .meta .sub { display: block; font-size: 12px; color: var(--text-3); }
+  .right { text-align: right; }
+  .num { font-variant-numeric: tabular-nums; color: var(--text-2); }
+  .ops { display: flex; justify-content: flex-end; align-items: center; gap: 14px; }
+  .op-btn { border: none; background: transparent; padding: 4px 0; font-size: 13px; color: var(--accent); }
+  .op-btn.danger { color: var(--danger); }
+
+  /* A：当前实现（fr 比例） */
+  .gA .list-head, .gA .row { display: grid; align-items: center; padding: 10px 18px; gap: 16px;
+    grid-template-columns: minmax(0,2.1fr) minmax(0,.95fr) minmax(0,.55fr) minmax(0,.75fr) minmax(0,.5fr); }
+  .gA .list-head { padding: 0 18px; }
+
+  /* B：定宽列 + 均匀大沟（把余量均分到列间距里） */
+  .gB .list-head, .gB .row { display: grid; align-items: center; padding: 10px 18px; gap: 44px;
+    grid-template-columns: 380px 220px 130px 190px 120px; }
+  .gB .list-head { padding: 0 18px; }
+
+  /* C：登录方式并入副行，只留 用户 / 训练数据 / 操作 */
+  .gC .list-head, .gC .row { display: grid; align-items: center; padding: 10px 18px; gap: 20px;
+    grid-template-columns: minmax(0,1fr) 96px 150px 120px; }
+  .gC .list-head { padding: 0 18px; }
+
+  /* D：补一列注册时间，把空白填成信息 */
+  .gD .list-head, .gD .row { display: grid; align-items: center; padding: 10px 18px; gap: 36px;
+    grid-template-columns: 360px 180px 150px 110px 160px 110px; }
+  .gD .list-head { padding: 0 18px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="label">A · 当前（fr 比例，左侧用户列吃满余量）</div>
+  <div class="card gA">
+    <div class="list-head"><div>用户</div><div>登录方式</div><div class="right">训练天数</div><div class="right">训练容量</div><div class="right">操作</div></div>
+    <div class="row"><div class="who"><div class="avatar">R</div><div class="who-text"><div class="t1">reportuser</div><div class="t2">报告测试用户</div></div></div><div class="meta">账号密码<span class="sub">未知 · 未绑定手机</span></div><div class="right num">0 天</div><div class="right num">0 kg</div><div class="ops"><button class="op-btn">详情</button><button class="op-btn danger">删除</button></div></div>
+    <div class="row"><div class="who"><div class="avatar">W</div><div class="who-text"><div class="t1">wx_oomNW3f0</div><div class="t2">微信用户</div></div></div><div class="meta">微信登录<span class="sub">未知 · 未绑定手机</span></div><div class="right num">0 天</div><div class="right num">0 kg</div><div class="ops"><button class="op-btn">详情</button><button class="op-btn danger">删除</button></div></div>
+    <div class="row"><div class="who"><div class="avatar">1</div><div class="who-text"><div class="t1">111</div><div class="t2">11</div></div></div><div class="meta">账号密码<span class="sub">未知 · 未绑定手机</span></div><div class="right num">400 天</div><div class="right num">3,872,105.9 kg</div><div class="ops"><button class="op-btn">详情</button><button class="op-btn danger">删除</button></div></div>
+  </div>
+
+  <div class="label">B · 定宽列 + 44px 均匀列间距</div>
+  <div class="card gB">
+    <div class="list-head"><div>用户</div><div>登录方式</div><div class="right">训练天数</div><div class="right">训练容量</div><div class="right">操作</div></div>
+    <div class="row"><div class="who"><div class="avatar">R</div><div class="who-text"><div class="t1">reportuser</div><div class="t2">报告测试用户</div></div></div><div class="meta">账号密码<span class="sub">未知 · 未绑定手机</span></div><div class="right num">0 天</div><div class="right num">0 kg</div><div class="ops"><button class="op-btn">详情</button><button class="op-btn danger">删除</button></div></div>
+    <div class="row"><div class="who"><div class="avatar">W</div><div class="who-text"><div class="t1">wx_oomNW3f0</div><div class="t2">微信用户</div></div></div><div class="meta">微信登录<span class="sub">未知 · 未绑定手机</span></div><div class="right num">0 天</div><div class="right num">0 kg</div><div class="ops"><button class="op-btn">详情</button><button class="op-btn danger">删除</button></div></div>
+    <div class="row"><div class="who"><div class="avatar">1</div><div class="who-text"><div class="t1">111</div><div class="t2">11</div></div></div><div class="meta">账号密码<span class="sub">未知 · 未绑定手机</span></div><div class="right num">400 天</div><div class="right num">3,872,105.9 kg</div><div class="ops"><button class="op-btn">详情</button><button class="op-btn danger">删除</button></div></div>
+  </div>
+
+  <div class="label">C · 登录方式并入副行，只留 用户 / 训练数据 / 操作</div>
+  <div class="card gC">
+    <div class="list-head"><div>用户</div><div class="right">训练天数</div><div class="right">训练容量</div><div class="right">操作</div></div>
+    <div class="row"><div class="who"><div class="avatar">R</div><div class="who-text"><div class="t1">reportuser</div><div class="t2">报告测试用户 · 账号密码 · 未绑定手机</div></div></div><div class="right num">0 天</div><div class="right num">0 kg</div><div class="ops"><button class="op-btn">详情</button><button class="op-btn danger">删除</button></div></div>
+    <div class="row"><div class="who"><div class="avatar">W</div><div class="who-text"><div class="t1">wx_oomNW3f0</div><div class="t2">微信用户 · 微信登录 · 未绑定手机</div></div></div><div class="right num">0 天</div><div class="right num">0 kg</div><div class="ops"><button class="op-btn">详情</button><button class="op-btn danger">删除</button></div></div>
+    <div class="row"><div class="who"><div class="avatar">1</div><div class="who-text"><div class="t1">111</div><div class="t2">11 · 账号密码 · 未绑定手机</div></div></div><div class="right num">400 天</div><div class="right num">3,872,105.9 kg</div><div class="ops"><button class="op-btn">详情</button><button class="op-btn danger">删除</button></div></div>
+  </div>
+
+  <div class="label">D · 加一列「注册时间」把空白填成信息（6 列）</div>
+  <div class="card gD">
+    <div class="list-head"><div>用户</div><div>登录方式</div><div>注册时间</div><div class="right">训练天数</div><div class="right">训练容量</div><div class="right">操作</div></div>
+    <div class="row"><div class="who"><div class="avatar">R</div><div class="who-text"><div class="t1">reportuser</div><div class="t2">报告测试用户</div></div></div><div class="meta">账号密码<span class="sub">未知 · 未绑定手机</span></div><div class="meta num">2026-11-02 14:20</div><div class="right num">0 天</div><div class="right num">0 kg</div><div class="ops"><button class="op-btn">详情</button><button class="op-btn danger">删除</button></div></div>
+    <div class="row"><div class="who"><div class="avatar">W</div><div class="who-text"><div class="t1">wx_oomNW3f0</div><div class="t2">微信用户</div></div></div><div class="meta">微信登录<span class="sub">未知 · 未绑定手机</span></div><div class="meta num">2026-11-20 09:41</div><div class="right num">0 天</div><div class="right num">0 kg</div><div class="ops"><button class="op-btn">详情</button><button class="op-btn danger">删除</button></div></div>
+    <div class="row"><div class="who"><div class="avatar">1</div><div class="who-text"><div class="t1">111</div><div class="t2">11</div></div></div><div class="meta">账号密码<span class="sub">未知 · 未绑定手机</span></div><div class="meta num">2026-10-08 21:07</div><div class="right num">400 天</div><div class="right num">3,872,105.9 kg</div><div class="ops"><button class="op-btn">详情</button><button class="op-btn danger">删除</button></div></div>
+  </div>
+
+</div>
+</body>
+</html>

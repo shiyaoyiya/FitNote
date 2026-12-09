@@ -172,12 +172,11 @@
         this.$emit('close')
       },
       onGoProfile() {
-        this.swiping = true
+        // 立即通知父页面跳转：原来这里 setTimeout 200ms、父页面又等 200ms，
+        // 点击到真正 navigateTo 之间凭空多出 400ms，点进去当然"要等一会"。
+        // 弹层关闭动画和新页面转场同时进行即可，不需要先等动画结束。
         this.close()
-        setTimeout(() => {
-          this.$emit('go-profile')
-          this.swiping = false
-        }, 200)
+        this.$emit('go-profile')
       },
     },
   }

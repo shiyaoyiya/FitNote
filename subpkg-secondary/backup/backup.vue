@@ -201,6 +201,9 @@
     useDayDataCacheStore
   } from '@/stores/dayDataCache.js'
   import {
+    markAllDirty
+  } from '@/utils/dataVersion.js'
+  import {
     useDaySettingsStore
   } from '@/stores/daySettings.js'
   import {
@@ -961,6 +964,8 @@
               const value = daydata[date] || {}
               uni.setStorageSync(DAYDATA_PREFIX + date, value)
             })
+            // 整体覆盖导入：绕过 dayDataCacheStore 直写 storage，标记全部数据为脏
+            markAllDirty()
 
             if (annivsArr.length > 0) {
               uni.setStorageSync('annivs', JSON.stringify(annivsArr))
@@ -990,6 +995,8 @@
               const next = Object.assign({}, existed, daydata[date] || {})
               uni.setStorageSync(key, next)
             })
+            // 合并导入：同样绕过 dayDataCacheStore 直写 storage，标记全部数据为脏
+            markAllDirty()
 
             if (annivsArr.length > 0) {
               const currentAnnivs = uni.getStorageSync('annivs') ? JSON.parse(uni.getStorageSync('annivs')) : []

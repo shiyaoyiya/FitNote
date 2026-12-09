@@ -6,6 +6,7 @@ const BACKUP_VERSION = '1.0'
 const ANNIV_KEY = 'annivs'
 const INDEX_KEY = 'fitness_index'
 import { useDayDataCacheStore } from '@/stores/dayDataCache.js'
+import { markAllDirty } from '@/utils/dataVersion.js'
 export function getBackupConfig() {
   const raw = uni.getStorageSync(BACKUP_CONFIG_KEY)
   if (raw && typeof raw === 'object') {
@@ -1033,6 +1034,8 @@ function clearAllData() {
       uni.removeStorageSync(key)
     }
   })
+  // 训练日数据被整体删除：dayDataCacheStore 的内存缓存必须整体作废
+  markAllDirty()
 }
 
 
@@ -1302,6 +1305,8 @@ export async function restoreData(filePath, overwrite) {
         const value = daydata[date] || {}
         uni.setStorageSync(DAYDATA_PREFIX + date, value)
       })
+      // 整体覆盖导入：绕过 dayDataCacheStore 直写 storage，标记全部数据为脏
+      markAllDirty()
       if (data.fitness_day_settings) {
         uni.setStorageSync('fitness_day_settings', data.fitness_day_settings)
       }
@@ -1345,6 +1350,8 @@ export async function restoreData(filePath, overwrite) {
         const next = Object.assign({}, existed, daydata[date] || {})
         uni.setStorageSync(key, next)
       })
+      // 合并导入：同样绕过 dayDataCacheStore 直写 storage，标记全部数据为脏
+      markAllDirty()
       if (data.fitness_day_settings) {
         uni.setStorageSync('fitness_day_settings', data.fitness_day_settings)
       }

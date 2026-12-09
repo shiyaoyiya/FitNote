@@ -2,6 +2,17 @@
 import {
   defineStore
 } from 'pinia'
+import {
+  markRaw
+} from 'vue'
+import {
+  hasDirty,
+  takeDirty,
+  noteDateWritten
+} from '@/utils/dataVersion.js'
+import {
+  getDayDataDates
+} from '@/utils/dayKeys.js'
 
 const DAYDATA_PREFIX = 'fitness_daydata_'
 const INDEX_KEY = 'fitness_index'
@@ -9,7 +20,11 @@ const INDEX_KEY = 'fitness_index'
 export const useDayDataCacheStore = defineStore('dayDataCache', {
   state: () => ({
     // 缓存结构：Map<dateStr, dayData>
-    cache: new Map(),
+    // 必须 markRaw：否则 pinia 会把它变成响应式代理，getDayData 每次返回的日数据
+    // 都是深层 reactive 代理，年度总览/训练统计/动作历史遍历几百天的 templates/entries
+    // 时会慢一个数量级（这正是"数据多就卡"的来源）。缓存不需要响应式，
+    // 数据变化统一由 cacheVersion 触发重算。
+    cache: markRaw(new Map()),
     // 日期索引：Set<dateStr>，记录所有有数据的日期
     dateIndex: new Set(),
     // 排序后的日期索引（降序），避免每次查询都排序
@@ -23,9 +38,11 @@ export const useDayDataCacheStore = defineStore('dayDataCache', {
     // 周统计缓存：Map<"year-Www", number>
     weekStatsCache: new Map(),
     // 最大缓存条目数（防止内存溢出）
-    MAX_CACHE_SIZE: 500,
-    // 缓存淘汰时的保留数量
-    CACHE_TRIM_SIZE: 100,
+    // 1000 天 ≈ 近 3 年训练日数据：首页后台预热把全部训练日读进内存后不会被裁掉，
+    // 进年度总览 / 训练统计 / 动作历史才能全程命中缓存
+    MAX_CACHE_SIZE: 1000,
+    // 缓存淘汰时的保留数量（超过上限后保留最近 600 天，而不是砍到只剩 100 天）
+    CACHE_TRIM_SIZE: 600,
     // 数据版本号，每次 saveDayData 递增，用于触发 computed 重算
     cacheVersion: 0
   }),
@@ -43,10 +60,34 @@ export const useDayDataCacheStore = defineStore('dayDataCache', {
   },
 
   actions: {
+    // ========== 缓存一致性 ==========
+
+    /**
+     * 作废"被外部直接写过 storage"的数据：
+     * 任何绕过本 store 的写入（首页改颜色/有氧、训练日 store 保存、备份/云端恢复）
+     * 都会在 utils/dataVersion.js 打脏标记，这里在读缓存前统一作废，
+     * 保证后台预热的缓存既能复用、又不会读到旧数据。
+     */
+    flushDirty() {
+      if (!hasDirty()) return
+      const { all, dates } = takeDirty()
+      if (all) {
+        this.cache.clear()
+        this.preloadedMonths.clear()
+        this.monthCache.clear()
+        this.weekStatsCache.clear()
+        return
+      }
+      for (const dateStr of dates) {
+        this.cache.delete(dateStr)
+      }
+    },
+
     // ========== 核心 API ==========
 
     // 获取单个日期的数据（优先从缓存获取）
     getDayData(dateStr) {
+      this.flushDirty()
       if (this.cache.has(dateStr)) {
         return this.cache.get(dateStr)
       }
@@ -65,6 +106,7 @@ export const useDayDataCacheStore = defineStore('dayDataCache', {
 
     // 批量查询多个动作的最近一次训练记录
     batchGetLatestRecords(actNames, todayDateStr) {
+      this.flushDirty()
       const results = {}
       const remaining = new Set(actNames)
       const scan = () => {
@@ -124,6 +166,9 @@ export const useDayDataCacheStore = defineStore('dayDataCache', {
       } catch (e) {
         console.error(`保存日期数据失败: ${dateStr}`, e)
       }
+      // 这一天可能新建了 storage 键：登记到键枚举缓存的"已知日期"里，
+      // 否则年度总览/动作历史复用枚举缓存时会漏掉这一天
+      noteDateWritten(dateStr)
       this.cacheVersion++
       // 判断是否有实际活动数据
       const hasActivityData = this.checkHasActivity(dayData)
@@ -208,6 +253,7 @@ export const useDayDataCacheStore = defineStore('dayDataCache', {
 
     // 快速判断某天是否有数据
     hasData(dateStr) {
+      this.flushDirty()
       if (!this.dateIndex.has(dateStr)) return false
       if (this.cache.has(dateStr)) {
         const data = this.cache.get(dateStr)
@@ -241,21 +287,17 @@ export const useDayDataCacheStore = defineStore('dayDataCache', {
     // 构建索引（扫描 storage）
     buildIndex() {
       try {
-        const info = uni.getStorageInfoSync()
-        const allKeys = Array.isArray(info.keys) ? info.keys : []
-        const dates = []
-
-        allKeys.forEach(key => {
-          if (key.startsWith(DAYDATA_PREFIX)) {
-            const dateStr = key.slice(DAYDATA_PREFIX.length)
-            if (dateStr) {
-              dates.push(dateStr)
-            }
-          }
-        })
+        // 走共享枚举缓存（utils/dayKeys.js）：首页预热已经枚举过一次，这里直接命中，
+        // 不再同步遍历全部 storage 键
+        const dates = getDayDataDates()
+        // 索引内容没变就不重复写 storage（setStorageSync 400 个日期同样是同步开销）
+        const prev = this.dateIndex
+        const unchanged = prev && prev.size === dates.length && dates.every(d => prev.has(d))
 
         this.setIndex(dates)
-        this.saveIndex()
+        if (!unchanged) {
+          this.saveIndex()
+        }
         return dates
       } catch (error) {
         console.error('Failed to build index:', error)
@@ -322,8 +364,7 @@ export const useDayDataCacheStore = defineStore('dayDataCache', {
 
     // 清空缓存
     clearCache() {
-      this.cache = new Map()
-      console.log('缓存已清空')
+      this.cache = markRaw(new Map())
     },
 
     // ========== 增量加载 ==========

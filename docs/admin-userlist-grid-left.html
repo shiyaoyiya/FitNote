@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>用户列表 · 新列宽</title>
+<style>
+  :root {
+    --bg: #0B0D12; --surface: #14161C;
+    --line: rgba(255,255,255,.07); --line-solid: rgba(255,255,255,.09);
+    --text: #E8EDF5; --text-2: #A8B5CC; --text-3: #6B7A94;
+    --accent: #4C8DFF; --accent-soft: rgba(76,141,255,.12);
+    --danger: #F04438; --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { padding: 16px 24px 32px; background: var(--bg); color: var(--text);
+    font: 14px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  .wrap { max-width: 1320px; margin: 0 auto; }
+
+  .toolbar { display: flex; align-items: center; gap: 10px; padding: 2px 0 12px; }
+  .search { width: 360px; height: 36px; padding: 0 12px; border: 1px solid var(--line-solid);
+    border-radius: 6px; background: var(--surface); color: var(--text-3);
+    display: flex; align-items: center; gap: 8px; font-size: 13px; }
+  .spacer { flex: 1; }
+  .count { font-size: 12px; color: var(--text-3); }
+  .btn { height: 34px; padding: 0 12px; border-radius: 6px; border: 1px solid var(--line-solid);
+    background: transparent; color: var(--text-2); font-size: 13px; }
+
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+
+  .list-head, .row {
+    display: grid; align-items: center; gap: 32px; padding: 0 18px;
+    grid-template-columns:
+      minmax(0, 1.6fr) minmax(0, 1.6fr) minmax(0, 1.6fr)
+      minmax(0, 1.6fr) minmax(0, 1.6fr) minmax(0, 2fr);
+  }
+  .list-head { height: 38px; font-size: 12px; font-weight: 600; color: var(--text-3);
+    border-bottom: 1px solid var(--line-solid); }
+  .row { min-height: 62px; padding-top: 10px; padding-bottom: 10px; }
+  .row + .row { border-top: 1px solid rgba(255,255,255,.05); }
+
+  .who { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .avatar { width: 34px; height: 34px; flex: none; border-radius: 8px; background: var(--accent-soft);
+    color: var(--accent); display: grid; place-items: center; font-weight: 650; font-size: 13px; }
+  .who-text { min-width: 0; }
+  .t1, .t2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .t1 { font-weight: 600; }
+  .t2 { font-size: 12.5px; color: var(--text-3); }
+  .meta { font-size: 13px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .meta .sub { display: block; font-size: 12px; color: var(--text-3); }
+  .right { text-align: right; }
+  .num { font-variant-numeric: tabular-nums; color: var(--text-2); }
+  .ops { display: flex; justify-content: flex-start; align-items: center; gap: 14px; }
+  .op-btn { border: none; background: transparent; padding: 4px 0; font-size: 13px; color: var(--accent); }
+  .op-btn.danger { color: var(--danger); }
+
+  .pager { display: flex; justify-content: flex-start; align-items: center; gap: 10px;
+    padding: 12px 18px; border-top: 1px solid var(--line-solid); font-size: 13px; color: var(--text-3); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="toolbar">
+    <div class="search">搜索用户名 / 昵称</div>
+    <span class="spacer"></span>
+    <span class="count">显示 8 / 8 条</span>
+    <button class="btn">重置</button>
+  </div>
+
+  <div class="card">
+    <div class="list-head">
+      <div>用户</div><div>登录方式</div><div>注册时间</div>
+      <div>训练天数</div><div>训练容量</div><div>操作</div>
+    </div>
+
+    <div class="row">
+      <div class="who"><div class="avatar">R</div><div class="who-text"><div class="t1">reportuser</div><div class="t2">报告测试用户</div></div></div>
+      <div class="meta">账号密码<span class="sub">未知 · 未绑定手机</span></div>
+      <div class="meta num">2026-11-02 14:20</div>
+      <div class="num">0 天</div><div class="num">0 kg</div>
+      <div class="ops"><button class="op-btn">详情</button><button class="op-btn danger">删除</button></div>
+    </div>
+
+    <div class="row">
+      <div class="who"><div class="avatar">D</div><div class="who-text"><div class="t1">debugtest9</div><div class="t2">????</div></div></div>
+      <div class="meta">账号密码<span class="sub">未知 · 未绑定手机</span></div>
+      <div class="meta num">2026-11-05 10:32</div>
+      <div class="num">0 天</div><div class="num">0 kg</div>
+      <div class="ops"><button class="op-btn">详情</button><button class="op-btn danger">删除</button></div>
+    </div>
+
+    <div class="row">
+      <div class="who"><div class="avatar">W</div><div class="who-text"><div class="t1">wx_oomNW3f0</div><div class="t2">微信用户</div></div></div>
+      <div class="meta">微信登录<span class="sub">未知 · 未绑定手机</span></div>
+      <div class="meta num">2026-11-20 09:41</div>
+      <div class="num">0 天</div><div class="num">0 kg</div>
+      <div class="ops"><button class="op-btn">详情</button><button class="op-btn danger">删除</button></div>
+    </div>
+
+    <div class="row">
+      <div class="who"><div class="avatar">1</div><div class="who-text"><div class="t1">111</div><div class="t2">11</div></div></div>
+      <div class="meta">账号密码<span class="sub">未知 · 未绑定手机</span></div>
+      <div class="meta num">2026-10-08 21:07</div>
+      <div class="num">400 天</div><div class="num">3,872,105.9 kg</div>
+      <div class="ops"><button class="op-btn">详情</button><button class="op-btn danger">删除</button></div>
+    </div>
+
+    <div class="row">
+      <div class="who"><div class="avatar">H</div><div class="who-text"><div class="t1">h5f_01</div><div class="t2">验收01</div></div></div>
+      <div class="meta">账号密码<span class="sub">未知 · 未绑定手机</span></div>
+      <div class="meta num">2026-09-27 16:55</div>
+      <div class="num">0 天</div><div class="num">0 kg</div>
+      <div class="ops"><button class="op-btn">详情</button><button class="op-btn danger">删除</button></div>
+    </div>
+
+    <div class="row">
+      <div class="who"><div class="avatar">T</div><div class="who-text"><div class="t1">testuser3</div><div class="t2">???</div></div></div>
+      <div class="meta">账号密码<span class="sub">未知 · 未绑定手机</span></div>
+      <div class="meta num">2026-11-28 11:03</div>
+      <div class="num">0 天</div><div class="num">0 kg</div>
+      <div class="ops"><button class="op-btn">详情</button><button class="op-btn danger">删除</button></div>
+    </div>
+
+    <div class="pager">共 8 条 · 10 条/页 · 1</div>
+  </div>
+</div>
+</body>
+</html>
+
+

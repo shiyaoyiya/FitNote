@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>FitNote Admin · 新版 UI 样板（浅色）</title>
+<style>
+/* ===================== 设计令牌 ===================== */
+:root {
+  --bg: #F6F7F9;          /* L0 页面底 */
+  --surface: #FFFFFF;     /* L1 卡片 / 侧栏 */
+  --surface-2: #F2F4F7;   /* L2 悬停 / 次级块 */
+  --line: #E7E9EE;        /* 全站唯一线条 */
+  --line-strong: #D8DCE4;
+
+  --text: #101828;
+  --text-2: #475467;
+  --text-3: #98A2B3;
+
+  --accent: #2F6BFF;
+  --accent-soft: #EAF0FF;
+  --ok: #12B76A;
+  --warn: #F79009;
+  --danger: #F04438;
+  --ok-soft: #E7F8F0;
+  --danger-soft: #FDECEA;
+
+  --radius: 10px;
+  --radius-sm: 6px;
+  --shadow-drawer: -16px 0 48px rgba(16, 24, 40, .12);
+}
+html.dark {
+  --bg: #0B0D12;
+  --surface: #12151C;
+  --surface-2: #1A1E28;
+  --line: rgba(255, 255, 255, .07);
+  --line-strong: rgba(255, 255, 255, .12);
+  --text: #E8EDF5;
+  --text-2: #A8B5CC;
+  --text-3: #6B7A94;
+  --accent: #4F8CFF;
+  --accent-soft: rgba(79, 140, 255, .14);
+  --ok: #3DD68C;
+  --warn: #F0B95C;
+  --danger: #FF6B7A;
+  --ok-soft: rgba(61, 214, 140, .14);
+  --danger-soft: rgba(255, 107, 122, .14);
+  --shadow-drawer: -16px 0 48px rgba(0, 0, 0, .5);
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  font: 14px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+  color: var(--text);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+}
+.num { font-variant-numeric: tabular-nums; }
+button { font: inherit; cursor: pointer; }
+
+/* ===================== 骨架 ===================== */
+.app { display: grid; grid-template-columns: 208px minmax(0, 1fr); height: 100vh; }
+
+.side {
+  background: var(--surface);
+  border-right: 1px solid var(--line);
+  display: flex; flex-direction: column;
+  padding: 14px 10px;
+}
+.brand {
+  display: flex; align-items: center; gap: 9px;
+  padding: 4px 8px 16px;
+  font-weight: 650; font-size: 15px; letter-spacing: .2px;
+}
+.brand .mark {
+  width: 22px; height: 22px; border-radius: 6px;
+  background: var(--accent); color: #fff;
+  display: grid; place-items: center; font-size: 12px; font-weight: 700;
+}
+.nav-group { margin-top: 14px; padding: 0 8px 6px; font-size: 11px; color: var(--text-3); letter-spacing: .6px; }
+.nav a {
+  display: flex; align-items: center; gap: 9px;
+  height: 34px; padding: 0 10px; margin-bottom: 2px;
+  border-radius: var(--radius-sm);
+  color: var(--text-2); text-decoration: none; font-size: 13.5px;
+}
+.nav a:hover { background: var(--surface-2); color: var(--text); }
+.nav a.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.nav .ico { width: 16px; text-align: center; opacity: .85; }
+.side-foot { margin-top: auto; padding: 10px 8px 2px; font-size: 12px; color: var(--text-3); }
+
+.main { display: flex; flex-direction: column; min-width: 0; }
+
+.top {
+  height: 56px; flex: none;
+  display: flex; align-items: center; gap: 12px;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.top h1 { margin: 0; font-size: 16px; font-weight: 650; }
+.top .crumb { color: var(--text-3); font-size: 13px; }
+.spacer { flex: 1; }
+.ghost {
+  height: 32px; padding: 0 12px; border-radius: var(--radius-sm);
+  border: 1px solid var(--line); background: transparent; color: var(--text-2);
+  display: inline-flex; align-items: center; gap: 6px; font-size: 13px;
+}
+.ghost:hover { background: var(--surface-2); color: var(--text); }
+.primary {
+  height: 32px; padding: 0 14px; border-radius: var(--radius-sm);
+  border: none; background: var(--accent); color: #fff; font-weight: 600; font-size: 13px;
+}
+.primary:hover { filter: brightness(1.08); }
+
+.content { flex: 1; overflow-y: auto; padding: 20px 24px 32px; }
+.stack { max-width: 1320px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+
+/* ===================== 指标行 ===================== */
+.stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.stat { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; }
+.stat .k { font-size: 12.5px; color: var(--text-3); }
+.stat .v { font-size: 26px; font-weight: 650; margin-top: 6px; letter-spacing: -.4px; }
+.stat .d { font-size: 12px; color: var(--text-3); margin-top: 4px; }
+.stat .d b { color: var(--ok); font-weight: 600; }
+
+/* ===================== 工具条 ===================== */
+.toolbar {
+  display: flex; align-items: center; gap: 10px;
+  position: sticky; top: 0; z-index: 5;
+  background: var(--bg);
+  padding: 2px 0 12px;
+}
+.search {
+  flex: 1; max-width: 420px; height: 34px;
+  display: flex; align-items: center; gap: 8px;
+  padding: 0 12px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-sm);
+  color: var(--text-3); font-size: 13.5px;
+}
+.search input { border: none; outline: none; background: transparent; color: var(--text); width: 100%; font: inherit; }
+.search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+
+.seg { display: inline-flex; padding: 2px; background: var(--surface-2); border-radius: var(--radius-sm); }
+.seg button {
+  height: 30px; padding: 0 12px; border: none; background: transparent;
+  border-radius: 4px; color: var(--text-2); font-size: 13px;
+}
+.seg button.on { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(16,24,40,.06); }
+
+/* ===================== 列表行（替代表格） ===================== */
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.list-head, .row {
+  display: grid;
+  grid-template-columns: minmax(220px, 2.2fr) minmax(150px, 1.3fr) 96px 150px 120px 40px;
+  align-items: center;
+  gap: 16px;
+  padding: 0 18px;
+}
+.list-head {
+  height: 38px; font-size: 12px; color: var(--text-3); font-weight: 600; letter-spacing: .3px;
+  border-bottom: 1px solid var(--line);
+}
+.row {
+  min-height: 62px; padding-top: 10px; padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+.row:last-child { border-bottom: none; }
+.row:hover { background: var(--surface-2); }
+
+.who { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.avatar {
+  width: 34px; height: 34px; flex: none; border-radius: 8px;
+  background: var(--accent-soft); color: var(--accent);
+  display: grid; place-items: center; font-weight: 650; font-size: 13px;
+}
+.who .t1 { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.who .t2 { font-size: 12.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.meta { font-size: 13px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.meta .sub { display: block; font-size: 12px; color: var(--text-3); }
+
+.dot { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--text-2); }
+.dot i { width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); flex: none; }
+.dot.ok i { background: var(--ok); }
+.dot.no i { background: var(--danger); }
+
+.right { text-align: right; }
+.more {
+  width: 28px; height: 28px; border-radius: var(--radius-sm); border: none; background: transparent;
+  color: var(--text-3); font-size: 16px; line-height: 1;
+}
+.more:hover { background: var(--line); color: var(--text); }
+
+/* ===================== 分页 ===================== */
+.pager {
+  display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+  padding: 12px 18px; border-top: 1px solid var(--line);
+  font-size: 13px; color: var(--text-3);
+}
+.pg { min-width: 30px; height: 30px; border-radius: var(--radius-sm); border: 1px solid var(--line); background: transparent; color: var(--text-2); }
+.pg.on { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+
+/* ===================== 抽屉 ===================== */
+.mask { position: fixed; inset: 0; background: rgba(16,24,40,.28); opacity: 0; pointer-events: none; transition: opacity .18s; }
+.mask.on { opacity: 1; pointer-events: auto; }
+.drawer {
+  position: fixed; top: 0; right: 0; bottom: 0; width: 520px; max-width: 92vw;
+  background: var(--surface); border-left: 1px solid var(--line);
+  box-shadow: var(--shadow-drawer);
+  transform: translateX(100%); transition: transform .22s cubic-bezier(.2,.7,.3,1);
+  display: flex; flex-direction: column;
+}
+.drawer.on { transform: none; }
+.d-head { padding: 18px 20px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 12px; }
+.d-head .avatar { width: 40px; height: 40px; }
+.d-body { flex: 1; overflow-y: auto; padding: 18px 20px; }
+.d-foot { padding: 12px 20px; border-top: 1px solid var(--line); display: flex; gap: 8px; justify-content: flex-end; }
+.kv { display: grid; grid-template-columns: 96px 1fr; gap: 10px 12px; font-size: 13px; }
+.kv dt { color: var(--text-3); }
+.kv dd { margin: 0; color: var(--text); }
+.sec { margin: 22px 0 10px; font-size: 12px; font-weight: 600; color: var(--text-3); letter-spacing: .4px; }
+.mini { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.mini div { background: var(--surface-2); border-radius: var(--radius-sm); padding: 12px; }
+.mini .v { font-size: 18px; font-weight: 650; }
+.mini .k { font-size: 12px; color: var(--text-3); margin-top: 2px; }
+.btn-danger { height: 32px; padding: 0 14px; border-radius: var(--radius-sm); border: 1px solid var(--line); background: transparent; color: var(--danger); font-weight: 600; font-size: 13px; }
+.btn-danger:hover { background: var(--danger-soft); }
+.tagline { font-size: 12px; color: var(--text-3); }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- 侧栏 -->
+  <aside class="side">
+    <div class="brand"><span class="mark">F</span> FitNote Admin</div>
+    <div class="nav-group">概览</div>
+    <nav class="nav">
+      <a class="on"><span class="ico">◧</span>用户列表</a>
+      <a><span class="ico">▦</span>首页看板</a>
+    </nav>
+    <div class="nav-group">内容</div>
+    <nav class="nav">
+      <a><span class="ico">◈</span>模板审核</a>
+      <a><span class="ico">◇</span>模板广场</a>
+      <a><span class="ico">◉</span>公告管理</a>
+      <a><span class="ico">✉</span>用户反馈</a>
+    </nav>
+    <div class="nav-group">系统</div>
+    <nav class="nav">
+      <a><span class="ico">⛁</span>备份管理</a>
+      <a><span class="ico">⚑</span>管理员</a>
+      <a><span class="ico">⚙</span>菜单权限</a>
+    </nav>
+    <div class="side-foot">v2 样板 · 浅色</div>
+  </aside>
+
+  <!-- 主区 -->
+  <div class="main">
+    <header class="top">
+      <span class="crumb">用户管理 /</span>
+      <h1>用户列表</h1>
+      <span class="spacer"></span>
+      <button class="ghost" id="themeBtn">◐ 切换深色</button>
+      <button class="ghost">导出</button>
+    </header>
+
+    <div class="content">
+      <div class="stack">
+        <!-- 指标 -->
+        <div class="stats">
+          <div class="stat"><div class="k">总用户数</div><div class="v num">1,284</div><div class="d">较上周 <b>+6.4%</b></div></div>
+          <div class="stat"><div class="k">今日新增</div><div class="v num">32</div><div class="d">较昨日 <b>+12</b></div></div>
+          <div class="stat"><div class="k">今日活跃</div><div class="v num">217</div><div class="d">活跃率 16.9%</div></div>
+          <div class="stat"><div class="k">累计训练容量</div><div class="v num">3.90 M</div><div class="d">单位 kg</div></div>
+        </div>
+
+        <!-- 工具条 -->
+        <div class="toolbar">
+          <label class="search">
+            <span>⌕</span>
+            <input id="q" placeholder="搜索用户名 / 昵称 / 手机号" />
+          </label>
+          <div class="seg" id="seg">
+            <button class="on" data-v="all">全部</button>
+            <button data-v="1">正常</button>
+            <button data-v="0">封禁</button>
+          </div>
+          <span class="spacer"></span>
+          <span class="tagline" id="count"></span>
+          <button class="ghost" id="reset">重置</button>
+        </div>
+
+        <!-- 列表 -->
+        <div class="card">
+          <div class="list-head">
+            <div>用户</div><div>登录方式</div><div>状态</div>
+            <div class="right">训练天数</div><div class="right">训练容量</div><div></div>
+          </div>
+          <div id="rows"></div>
+          <div class="pager">
+            <span>共 18 条</span>
+            <button class="pg">‹</button><button class="pg on">1</button><button class="pg">2</button><button class="pg">›</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 详情抽屉 -->
+<div class="mask" id="mask"></div>
+<aside class="drawer" id="drawer">
+  <div class="d-head">
+    <div class="avatar" id="dAvatar">F</div>
+    <div style="min-width:0">
+      <div style="font-weight:650" id="dName">—</div>
+      <div class="tagline" id="dSub">—</div>
+    </div>
+    <span class="spacer"></span>
+    <button class="more" id="dClose">×</button>
+  </div>
+  <div class="d-body">
+    <div class="mini">
+      <div><div class="v num" id="dDays">0</div><div class="k">训练天数</div></div>
+      <div><div class="v num" id="dVol">0</div><div class="k">训练容量(kg)</div></div>
+      <div><div class="v num" id="dStatus">—</div><div class="k">账号状态</div></div>
+    </div>
+    <div class="sec">基础资料</div>
+    <dl class="kv">
+      <dt>用户 ID</dt><dd class="num" id="dId">—</dd>
+      <dt>用户名</dt><dd id="dUser">—</dd>
+      <dt>昵称</dt><dd id="dNick">—</dd>
+      <dt>手机号</dt><dd class="num" id="dPhone">—</dd>
+      <dt>登录方式</dt><dd id="dLogin">—</dd>
+      <dt>性别</dt><dd id="dGender">—</dd>
+      <dt>注册时间</dt><dd class="num" id="dReg">—</dd>
+      <dt>最后登录</dt><dd class="num" id="dLast">—</dd>
+    </dl>
+  </div>
+  <div class="d-foot">
+    <button class="ghost" id="dClose2">关闭</button>
+    <button class="btn-danger" id="dBan">封禁用户</button>
+  </div>
+</aside>
+
+<script>
+const DATA = [
+  { id: 19, u: 'xss_985676', n: '<script>alert(1)<\/script>', p: '—', login: '账号密码', g: '未知', s: 0, days: 0, vol: 0, last: '2026-10-14 21:47', reg: '2026-10-14 21:47' },
+  { id: 18, u: 'ft_985676', n: '功能测试用户', p: '—', login: '账号密码', g: '未知', s: 1, days: 0, vol: 0, last: '2026-10-14 21:47', reg: '2026-10-14 21:47' },
+  { id: 17, u: 'xss_985651', n: '<script>alert(1)<\/script>', p: '—', login: '账号密码', g: '未知', s: 1, days: 0, vol: 0, last: '2026-10-14 21:47', reg: '2026-10-14 21:47' },
+  { id: 16, u: 'ft_985651', n: '功能测试用户', p: '—', login: '账号密码', g: '未知', s: 1, days: 0, vol: 0, last: '2026-10-14 21:46', reg: '2026-10-14 21:46' },
+  { id: 15, u: 'xss_985560', n: '<script>alert(1)<\/script>', p: '—', login: '账号密码', g: '未知', s: 1, days: 0, vol: 0, last: '2026-10-14 21:46', reg: '2026-10-14 21:46' },
+  { id: 14, u: 'ft_985560', n: '功能测试用户', p: '—', login: '账号密码', g: '未知', s: 1, days: 0, vol: 0, last: '2026-10-14 21:46', reg: '2026-10-14 21:46' },
+  { id: 13, u: 'xss_985366', n: '<script>alert(1)<\/script>', p: '—', login: '账号密码', g: '未知', s: 1, days: 0, vol: 0, last: '2026-10-14 21:42', reg: '2026-10-14 21:42' },
+  { id: 12, u: 'ft_985366', n: '功能测试用户', p: '—', login: '账号密码', g: '未知', s: 1, days: 0, vol: 0, last: '2026-10-14 21:42', reg: '2026-10-14 21:42' },
+  { id: 11, u: 'ft_985295', n: '功能测试用户', p: '—', login: '账号密码', g: '未知', s: 1, days: 0, vol: 0, last: '2026-10-14 21:42', reg: '2026-10-14 21:42' },
+  { id: 10, u: 'reportuser', n: '报告测试用户', p: '—', login: '账号密码', g: '未知', s: 1, days: 0, vol: 0, last: '2026-10-14 21:18', reg: '2026-10-14 21:18' }
+]
+
+let statusFilter = 'all'
+let kw = ''
+const esc = s => String(s).replace(/[<&>]/g, c => ({ '<': '&lt;', '&': '&amp;', '>': '&gt;' }[c]))
+
+function render() {
+  const list = DATA.filter(d =>
+    (statusFilter === 'all' || String(d.s) === statusFilter) &&
+    (!kw || (d.u + d.n + d.p).toLowerCase().includes(kw.toLowerCase()))
+  )
+  document.getElementById('count').textContent = `显示 ${list.length} / ${DATA.length} 条`
+  document.getElementById('rows').innerHTML = list.map(d => `
+    <div class="row" data-id="${d.id}">
+      <div class="who">
+        <div class="avatar">${esc(d.u[0].toUpperCase())}</div>
+        <div style="min-width:0">
+          <div class="t1">${esc(d.u)}</div>
+          <div class="t2">${esc(d.n)}</div>
+        </div>
+      </div>
+      <div class="meta">${d.login}<span class="sub">${d.g} · ${esc(d.p)}</span></div>
+      <div><span class="dot ${d.s ? 'ok' : 'no'}"><i></i>${d.s ? '正常' : '封禁'}</span></div>
+      <div class="right num">${d.days} 天</div>
+      <div class="right num">${d.vol.toLocaleString()} kg</div>
+      <div class="right"><button class="more">⋯</button></div>
+    </div>`).join('') || `<div style="padding:40px;text-align:center;color:var(--text-3)">没有匹配的用户</div>`
+}
+render()
+
+// 筛选
+document.getElementById('q').addEventListener('input', e => { kw = e.target.value.trim(); render() })
+document.getElementById('seg').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return
+  ;[...e.currentTarget.children].forEach(x => x.classList.toggle('on', x === b))
+  statusFilter = b.dataset.v; render()
+})
+document.getElementById('reset').addEventListener('click', () => {
+  kw = ''; statusFilter = 'all'; document.getElementById('q').value = ''
+  ;[...document.getElementById('seg').children].forEach((x, i) => x.classList.toggle('on', i === 0))
+  render()
+})
+
+// 抽屉
+const drawer = document.getElementById('drawer'), mask = document.getElementById('mask')
+function open(d) {
+  document.getElementById('dAvatar').textContent = d.u[0].toUpperCase()
+  document.getElementById('dName').textContent = d.n || d.u
+  document.getElementById('dSub').textContent = `${d.u} · ID ${d.id}`
+  document.getElementById('dDays').textContent = d.days
+  document.getElementById('dVol').textContent = d.vol.toLocaleString()
+  document.getElementById('dStatus').textContent = d.s ? '正常' : '封禁'
+  document.getElementById('dId').textContent = d.id
+  document.getElementById('dUser').textContent = d.u
+  document.getElementById('dNick').textContent = d.n
+  document.getElementById('dPhone').textContent = d.p
+  document.getElementById('dLogin').textContent = d.login
+  document.getElementById('dGender').textContent = d.g
+  document.getElementById('dReg').textContent = d.reg
+  document.getElementById('dLast').textContent = d.last
+  document.getElementById('dBan').textContent = d.s ? '封禁用户' : '解封用户'
+  drawer.classList.add('on'); mask.classList.add('on')
+}
+function close() { drawer.classList.remove('on'); mask.classList.remove('on') }
+document.getElementById('rows').addEventListener('click', e => {
+  const row = e.target.closest('.row'); if (!row) return
+  open(DATA.find(d => d.id === +row.dataset.id))
+})
+mask.addEventListener('click', close)
+document.getElementById('dClose').addEventListener('click', close)
+document.getElementById('dClose2').addEventListener('click', close)
+document.addEventListener('keydown', e => e.key === 'Escape' && close())
+
+// 深浅切换
+document.getElementById('themeBtn').addEventListener('click', e => {
+  const dark = document.documentElement.classList.toggle('dark')
+  e.currentTarget.textContent = dark ? '☀ 切换浅色' : '◐ 切换深色'
+})
+</script>
+</body>
+</html>

@@ -142,6 +142,12 @@
     useDayDataCacheStore
   } from '@/stores/dayDataCache.js'
   import {
+    markDateDirty
+  } from '@/utils/dataVersion.js'
+  import {
+    warmDayDataCache
+  } from '@/utils/cacheWarmup.js'
+  import {
     useDaySettingsStore
   } from '@/stores/daySettings.js'
   import {
@@ -372,14 +378,18 @@
     },
     onHide() {
       this.stopNoticePolling()
+      this.stopCacheWarmup()
     },
     onUnload() {
       this.stopNoticePolling()
+      this.stopCacheWarmup()
     },
     onShow() {
       // 每次回到首页都重算头像版本号 + 预热头像缓存
       this.authVersion++
       this.prefetchAvatar()
+      // 回到首页时补预热一次（跳过已缓存日期，只补被改动过的那几天）
+      this.startCacheWarmup()
       // 同步未读通知数（从通知页返回后红点要即时消失）
       this.refreshNoticeUnread()
       // 停留在首页时也轮询，后台发布公告/审核驳回后不用点进通知页就能看到红点
@@ -438,14 +448,70 @@
           this.canSlide = true;
         }, 500);
       });
+      // 首页渲染完成后空闲 1.2s 启动后台预热：把训练日数据分片读进内存缓存，
+      // 之后进"年度总览 / 训练统计 / 动作历史"基本全是内存命中，秒进不等待
+      this.startCacheWarmup();
+      // 同时空闲预下载二级分包：第一次点进年度总览/训练统计时不用等分包下载
+      this.preloadSecondaryPackage();
     },
     methods: {
+      /**
+       * 空闲预下载 subpkg-secondary 分包（含年度总览 / 训练统计 / 动作历史 / 管理部位）。
+       * 分包没下完时点进去要等下载+注入，这里提前在首页空闲时拉好，点击即进。
+       */
+      preloadSecondaryPackage() {
+        // #ifdef MP-WEIXIN
+        if (this._preloadTimer) return;
+        this._preloadTimer = setTimeout(() => {
+          this._preloadTimer = null;
+          try {
+            if (typeof wx !== 'undefined' && wx.preloadSubPackage) {
+              wx.preloadSubPackage({
+                name: 'subpkg-secondary'
+              });
+            }
+          } catch (e) {}
+        }, 300);
+        // #endif
+      },
+
+      /**
+       * 启动后台预热（低优先级）：首页空闲 1.2s 后开始，分片把训练日数据读进
+       * dayDataCacheStore 内存缓存，让年度总览 / 训练统计 / 动作历史秒进。
+       * 已在缓存里的日期会跳过；页面隐藏/卸载时中止。
+       */
+      startCacheWarmup() {
+        this.stopCacheWarmup();
+        this._warmupTimer = setTimeout(() => {
+          this._warmupTimer = null;
+          try {
+            this._warmupTask = warmDayDataCache(this.dayDataCacheStore, {
+              chunkSize: 40,
+              gap: 40,
+            });
+          } catch (e) {}
+        }, 1200);
+      },
+
+      /** 中止后台预热（页面隐藏/卸载时调用，避免后台空跑） */
+      stopCacheWarmup() {
+        if (this._warmupTimer) {
+          clearTimeout(this._warmupTimer);
+          this._warmupTimer = null;
+        }
+        if (this._warmupTask) {
+          this._warmupTask.cancel();
+          this._warmupTask = null;
+        }
+      },
+
       selectRestColor(color) {
         this.restDetail.color = color;
         const date = this.restDetail.date;
         const dayData = this.getDayData(date) || {};
         dayData.color = color;
         uni.setStorageSync(this.DAYDATA_PREFIX + date, dayData);
+        markDateDirty(date);
         this.dayDataCache[date] = dayData;
         uni.showToast({ title: '已保存颜色', icon: 'success' });
         this.showRestDetail = false;
@@ -470,6 +536,7 @@
           isAerobic: true
         };
         uni.setStorageSync(key, dayData);
+        markDateDirty(date);
         this.dayDataCache[date] = dayData;
 
         // 保存到模板 store
@@ -492,6 +559,7 @@
           [reason]: { totalWeight: 0, actionWeights: {} }
         };
         uni.setStorageSync(key, dayData);
+        markDateDirty(date);
         this.dayDataCache[date] = dayData;
 
         this.restDetail.reason = reason;
@@ -1135,6 +1203,7 @@
         tpl.color = color;
         dayData.templates[this.aerobicDetail.name] = tpl;
         uni.setStorageSync(key, dayData);
+        markDateDirty(this.aerobicDetail.date);
         this.dayDataCache[this.aerobicDetail.date] = dayData;
         this.aerobicDetail.color = color;
         this.showAerobicDetail = false;
@@ -1243,11 +1312,13 @@
       },
       onQuickWeightOpenFull() {
         this.showQuickWeight = false
-        setTimeout(() => this.goToBodyData(), 150)
+        // 立即跳转（原来 setTimeout 150ms，点击后要空等一下才进页面）
+        this.goToBodyData()
       },
       onGoBodyDataFromMenu() {
         this.showMoreMenu = false
-        setTimeout(() => this.goToBodyData(), 200)
+        // 立即跳转（原来 setTimeout 200ms）
+        this.goToBodyData()
       },
       onCloseSplitPlan() {
         this.showSplitPlan = false
@@ -1344,7 +1415,8 @@
       },
       onGoProfileFromMenu() {
         this.showMoreMenu = false
-        setTimeout(() => this.goToProfile(), 200)
+        // 立即跳转（原来 setTimeout 200ms，加上 MoreMenu 里又等了 200ms）
+        this.goToProfile()
       },
 
       /* ========== 智能推荐 ========== */
