@@ -15,55 +15,47 @@
  -->
 <template>
   <div class="page-wrap">
-    <el-page-header @back="$router.back()" :title="$route.meta.title || '账号菜单配置'" class="glass-page-header" />
-    <el-divider class="glass-divider" />
+    <!-- 工具条：选择账号 + 角色标记 + 重新加载/保存（吸顶，不是卡片头） -->
+    <div class="toolbar">
+      <el-select
+        v-model="adminId"
+        class="admin-select"
+        placeholder="选择审核员账号"
+        @change="loadAdminMenuIds"
+      >
+        <el-option
+          v-for="item in adminOptions"
+          :key="item.id"
+          :label="`${item.username}（${item.nickname}）`"
+          :value="item.id"
+        />
+      </el-select>
+      <span v-if="selectedAdmin" class="badge">{{ selectedAdmin.roleText }}</span>
+      <span class="spacer"></span>
+      <span class="count">已选 {{ checkedIds.length }} 项</span>
+      <el-button :icon="Refresh" @click="reloadAll">重新加载</el-button>
+      <el-button
+        type="primary"
+        v-hasPerm="'admin:rolemenu'"
+        :loading="saving"
+        :disabled="!adminId"
+        @click="submitSave"
+      >保存配置</el-button>
+    </div>
 
-    <el-card shadow="never" class="form-card glass-card">
-      <template #header>
-        <!-- 顶部工具条：左侧选账号 + 角色标签；右侧"重新加载/保存配置"按钮 -->
-        <div style="display:flex;justify-content:space-between;align-items:center">
-          <div>
-            选择账号：
-            <!-- 切换账号时触发 loadAdminMenuIds，把该账号已绑定的菜单回显到树上 -->
-            <el-select v-model="adminId" style="width:280px" class="glass-select" placeholder="请选择管理员账号" @change="loadAdminMenuIds">
-              <el-option
-                v-for="item in adminOptions"
-                :key="item.id"
-                :label="`${item.username}（${item.nickname}）`"
-                :value="item.id"
-              />
-            </el-select>
-            <el-tag v-if="selectedAdmin" type="info" style="margin-left:10px" class="glass-tag">
-              {{ selectedAdmin.roleText }}
-            </el-tag>
-          </div>
-          <div>
-            <el-button :icon="Refresh" class="glass-btn" @click="reloadAll">重新加载</el-button>
-            <el-button type="primary" v-hasPerm="'admin:rolemenu'" :loading="saving" :disabled="!adminId" @click="submitSave" class="glass-btn-primary">
-              保存配置
-            </el-button>
-          </div>
-        </div>
+    <!-- 提示：未选账号时引导先选；已选时提醒"目标账号需重新登录" -->
+    <div class="hint">
+      <template v-if="adminId">
+        正在配置「{{ selectedAdmin?.username }}」的菜单权限，保存后该账号需重新登录才会刷新权限。
       </template>
+      <template v-else>
+        请先选择一个审核员账号；超级管理员默认拥有全部权限，不在列表中。
+      </template>
+    </div>
 
-      <!-- 提示区：未选账号时引导先选；已选时警告"目标账号需重新登录" -->
-      <div v-if="adminId" style="margin-bottom:12px">
-        <el-alert
-          type="warning"
-          :closable="false"
-          :title="`当前配置「${selectedAdmin?.username}」的菜单权限，保存后该账号需重新登录以刷新权限。`"
-        />
-      </div>
-      <div v-else style="margin-bottom:12px">
-        <el-alert
-          type="info"
-          :closable="false"
-          title="请先在上方选择一个管理员账号，超级管理员不在列表中（默认拥有全部权限）。"
-        />
-      </div>
-
-      <!-- 菜单权限树：show-checkbox 允许多选；default-expand-all 默认全展开；
-           node-key 为菜单 id；props 把后端 title 映射成节点 label -->
+    <!-- 菜单权限树：show-checkbox 允许多选；default-expand-all 默认全展开；
+         node-key 为菜单 id；props 把后端 title 映射成节点 label -->
+    <el-card shadow="never" class="tree-card">
       <div class="tree-wrap">
         <el-tree
           ref="treeRef"
@@ -75,19 +67,12 @@
           :render-content="renderTreeNode"
         />
       </div>
-
-      <!-- 底部统计：实时显示已勾选节点数（含半选父节点） -->
-      <div class="stat-row">
-        <el-tag class="glass-tag">已选：{{ checkedIds.length }} 项</el-tag>
-        <el-tag type="info" class="glass-tag">叶节点/按钮：统计</el-tag>
-      </div>
     </el-card>
   </div>
 </template>
 
 <script setup>
 import { ref, onMounted, computed, h, nextTick } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
 // 权限分配相关接口：账号下拉 / 菜单树 / 已选ID / 保存绑定
 import { getAdminList, getMenuTree, getAdminMenuIds, saveAdminMenu } from '@/api/admin'
@@ -114,29 +99,28 @@ const checkedIds = computed(() => {
 })
 
 /**
- * 自定义树节点渲染：根据 type 打 tag（1目录/2页面/3按钮），并追加图标与 perms 权限码。
- * 用 h() 渲染函数而不是 slot，是为了在每个节点上动态加 el-tag / el-icon。
+ * 自定义树节点渲染：根据 type 打小字标签（1目录/2页面/3按钮），并追加图标与 perms 权限码。
+ * 用 h() 渲染函数而不是 slot，是为了在每个节点上动态加标签。
  */
 function renderTreeNode(h2, { node, data }) {
-  const tags = []
-  if (data.type === 1) {
-    tags.push(h('el-tag', { size: 'small', type: 'info', effect: 'plain', style: 'margin-right:6px' }, () => '目录'))
-  } else if (data.type === 2) {
-    tags.push(h('el-tag', { size: 'small', type: '', effect: 'plain', style: 'margin-right:6px' }, () => '页面'))
-  } else if (data.type === 3) {
-    tags.push(h('el-tag', { size: 'small', type: 'success', effect: 'plain', style: 'margin-right:6px' }, () => '按钮'))
-  }
-  // 按钮/页面节点带 perms 权限码（如 user:list），用灰色小字展示
+  const typeText = data.type === 1 ? '目录' : data.type === 2 ? '页面' : data.type === 3 ? '按钮' : ''
+  const typeTag = typeText
+    ? h('span', {
+        class: 'node-type',
+        style: data.type === 3 ? 'color:var(--accent);background:var(--accent-soft)' : ''
+      }, () => typeText)
+    : null
+  // 按钮/页面节点带 perms 权限码（如 user:list），用等宽灰字展示
   const permTag = data.perms
-    ? h('span', { style: 'color:var(--glass-text-muted);font-size:12px;margin-left:6px' }, `[${data.perms}]`)
+    ? h('span', { class: 'node-perm' }, () => data.perms)
     : null
   const icon = data.icon
-    ? h('el-icon', { style: 'margin-right:4px;color:#409eff' }, () => h('component', { is: data.icon }))
+    ? h('el-icon', { style: 'margin-right:6px;color:var(--text-3)' }, () => h('component', { is: data.icon }))
     : null
-  return h('span', { style: 'display:inline-flex;align-items:center' }, [
+  return h('span', { class: 'node-line' }, [
     icon,
-    ...tags,
-    h('span', node.label),
+    h('span', { class: 'node-label' }, node.label),
+    typeTag,
     permTag
   ])
 }
@@ -211,14 +195,89 @@ onMounted(reloadAll)
 </script>
 
 <style scoped>
-.page-wrap { padding: 16px; }
+/* ---------- 工具条 ---------- */
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  padding: 2px 0 12px;
+}
+
+.admin-select { width: 280px; }
+.spacer { flex: 1; }
+
+.badge {
+  display: inline-block;
+  height: 20px;
+  padding: 0 7px;
+  line-height: 20px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.count {
+  font-size: 13px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 提示行 ---------- */
+.hint {
+  font-size: 13px;
+  color: var(--text-2);
+  padding: 0 2px 12px;
+}
+
+/* ---------- 菜单树 ---------- */
+.tree-card { overflow: hidden; }
+.tree-card :deep(.el-card__body) { padding: 8px 12px; }
+
 .tree-wrap {
-  border: 1px solid var(--glass-border);
-  border-radius: var(--glass-radius-sm);
-  padding: 16px;
   max-height: 62vh;
   overflow: auto;
-  background: var(--glass-bg-light);
 }
-.stat-row { margin-top: 14px; display: flex; gap: 10px; }
+
+.tree-wrap :deep(.el-tree-node__content) {
+  height: 34px;
+  border-radius: var(--radius-sm);
+}
+
+.tree-wrap :deep(.el-tree-node__content:hover) {
+  background: var(--accent-soft);
+}
+
+/* 节点行：标题在前，类型标签与权限码在后（render-content 用 h() 创建，需 :deep 才能命中） */
+:deep(.node-line) {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+:deep(.node-label) {
+  font-size: 13.5px;
+  color: var(--text);
+}
+
+:deep(.node-type) {
+  height: 18px;
+  padding: 0 6px;
+  line-height: 18px;
+  font-size: 11px;
+  border-radius: 4px;
+  color: var(--text-3);
+  background: var(--surface-2);
+}
+
+:deep(.node-perm) {
+  font-size: 12px;
+  color: var(--text-3);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
 </style>

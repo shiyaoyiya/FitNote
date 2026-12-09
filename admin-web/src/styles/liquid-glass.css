@@ -14,10 +14,12 @@
   --glass-text: #e8edf5;
   --glass-text-secondary: #a8b5cc;
   --glass-text-muted: #6b7a94;
-  --glass-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
-  --glass-radius: 16px;
-  --glass-radius-sm: 12px;
-  --glass-radius-lg: 20px;
+  --glass-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+  --glass-shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.35);
+  /* 视觉规范：圆角统一 8 / 12 / 16 三档（8px 栅格），阴影只保留两级 */
+  --glass-radius: 12px;
+  --glass-radius-sm: 8px;
+  --glass-radius-lg: 16px;
   --accent-primary: #5b9dff;
   --accent-primary-light: #7db3ff;
   --accent-success: #5dd39e;
@@ -53,7 +55,7 @@
   --el-disabled-border-color: var(--glass-border-soft);
 }
 
-/* ===== 全局背景：静态模糊图片 ===== */
+/* ===== 全局背景：离线预模糊图片（不再使用运行时 filter: blur） ===== */
 html, body, #app {
   height: 100%;
   margin: 0;
@@ -70,8 +72,9 @@ body::before {
   content: '';
   position: fixed;
   inset: -20px;
-  background: url('/bg.jpg') center center / cover no-repeat;
-  filter: blur(16px) saturate(120%);
+  /* bg-blur.jpg 是 bg.jpg 离线模糊 + 提饱和后的产物，视觉等价于原来的 blur(16px) saturate(120%)，
+     但浏览器不再需要每帧对全屏图层做滤镜合成 */
+  background: url('/bg-blur.jpg') center center / cover no-repeat;
   z-index: 0;
   pointer-events: none;
 }
@@ -133,7 +136,8 @@ body::after {
 }
 
 .glass-sidebar .el-menu-item.is-active {
-  background: linear-gradient(90deg, rgba(91, 157, 255, 0.22), rgba(91, 157, 255, 0.06)) !important;
+  /* 实色高亮条，不再用渐变（视觉更干净，也少一层绘制） */
+  background: rgba(91, 157, 255, 0.18) !important;
   color: #fff !important;
   border-left: 3px solid var(--accent-primary);
 }
@@ -513,38 +517,33 @@ body::after {
   background: rgba(91, 157, 255, 0.08) !important;
 }
 
-/* ===== 操作列（el-table-fixed-column--right）高斯模糊背景 ===== */
+/* ===== 操作列（el-table-fixed-column--right）实色背景 ===== */
 /* Element Plus 新版用 sticky 定位，直接在 td/th 上加 fixed-column--right 类 */
+/* 注意：这里刻意不使用 backdrop-filter。原实现给每一个固定列单元格都加了
+   backdrop-filter: blur(12px)，表格滚动时每帧都要对背景重新做模糊合成，
+   是后台掉帧的头号原因。改用不透明实色底 + 左侧分隔阴影，视觉几乎等价，合成成本接近 0。 */
 
 /* 修复白色 patch 元素 */
 .el-table__fixed-right-patch {
-  background: rgba(10, 14, 28, 0.75) !important;
-  backdrop-filter: blur(12px) saturate(130%);
-  -webkit-backdrop-filter: blur(12px) saturate(130%);
+  background: #0e1424 !important;
 }
 
 /* 操作列表头单元格 */
 .el-table th.el-table-fixed-column--right {
-  background: rgba(10, 14, 28, 0.75) !important;
-  backdrop-filter: blur(12px) saturate(130%);
-  -webkit-backdrop-filter: blur(12px) saturate(130%);
+  background: #101830 !important;
   color: #fff !important;
   font-weight: 700;
 }
 
 /* 操作列数据单元格 */
 .el-table td.el-table-fixed-column--right {
-  background: rgba(10, 14, 28, 0.75) !important;
-  backdrop-filter: blur(12px) saturate(130%);
-  -webkit-backdrop-filter: blur(12px) saturate(130%);
+  background: #0e1424 !important;
 }
 
 /* 操作列悬停高亮 */
 .el-table__body tr:hover > td.el-table-fixed-column--right,
 .el-table__body tr.hover-row > td.el-table-fixed-column--right {
-  background: rgba(91, 157, 255, 0.15) !important;
-  backdrop-filter: blur(12px) saturate(130%);
-  -webkit-backdrop-filter: blur(12px) saturate(130%);
+  background: #17233f !important;
 }
 
 /* 操作列左侧分隔线 */
@@ -559,11 +558,12 @@ body::after {
   margin: 2px 0;
 }
 
-/* 表格卡片：允许水平滚动条完整显示，不被 overflow:hidden 裁剪 */
-.el-card:has(.el-table) {
+/* 表格卡片：允许水平滚动条完整显示，不被 overflow:hidden 裁剪。
+   原实现用 :has(.el-table) 关系选择器，会放大样式失效重算范围，改用显式 class。 */
+.table-card {
   overflow: visible;
 }
-.el-card:has(.el-table) > .el-card__body {
+.table-card > .el-card__body {
   overflow: visible;
 }
 
@@ -593,7 +593,7 @@ body::after {
 }
 
 .el-pagination .el-pager li.is-active {
-  background: linear-gradient(135deg, rgba(91, 157, 255, 0.95), rgba(70, 120, 220, 0.95)) !important;
+  background: var(--accent-primary) !important;
   color: #fff !important;
   border-color: transparent !important;
 }
@@ -1096,4 +1096,391 @@ body::after {
 
 .el-table .el-scrollbar__bar.is-horizontal .el-scrollbar__thumb:hover {
   background: rgba(91, 157, 255, 0.7);
+}
+
+/* ===== 表格加载骨架屏（替代整块 loading 遮罩） =====
+   Element Plus 的 v-loading 会给宿主元素加 .el-loading-parent--relative 并插入遮罩。
+   这里对表格做特殊处理：隐藏原遮罩与 spinner，改用「行状骨架 + 呼吸动画」，
+   加载期间页面不出现大面积蒙层，滚动与点击都不被阻塞。
+   动画只用 opacity，走合成层，不触发重排。 */
+.el-table.el-loading-parent--relative {
+  position: relative;
+}
+
+.el-table.el-loading-parent--relative > .el-loading-mask {
+  display: none;
+}
+
+.el-table.el-loading-parent--relative > .el-table__inner-wrapper {
+  opacity: 0;
+}
+
+.el-table.el-loading-parent--relative::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: 8px;
+  background:
+    repeating-linear-gradient(
+      to bottom,
+      rgba(255, 255, 255, 0.055) 0px,
+      rgba(255, 255, 255, 0.055) 40px,
+      transparent 40px,
+      transparent 48px
+    );
+  animation: fn-skeleton-pulse 1.2s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes fn-skeleton-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .el-table.el-loading-parent--relative::after {
+    animation: none;
+  }
+}
+
+/* ==========================================================================
+ * v2 · 内容区重设计（layout-main / glass-main）
+ * --------------------------------------------------------------------------
+ * 目标：① 数据不再杂乱 —— 去掉表格竖向网格线与斑马纹、单元格不换行、
+ *        标签去边框、卡片统一节奏；② 视觉重心回到数据本身。
+ *      ③ 横向滚动：配合 utils/hScroll.js，滚轮可直接横向滚动表格。
+ * 本段写在文件末尾且同样使用 !important，用于稳定覆盖上面的 v1 规则
+ * 与各页面 <style scoped> 里的零散间距。
+ * ========================================================================== */
+
+/* ---------- 1. 主滚动区：留白 + 居中定宽 ---------- */
+.glass-main {
+  padding: 20px 24px 28px !important;
+  overflow-x: hidden !important;
+  overflow-y: auto !important;
+  /* 纵向滚动条常驻，避免内容宽度随滚动条出现/消失而抖动 */
+  scrollbar-gutter: stable;
+}
+
+/* 页面容器：统一纵向节奏（16px），最大宽度居中，超宽屏不再把表格拉成一整条 */
+.glass-main > .page-wrap,
+.glass-main > .dashboard-wrap,
+.glass-main > div {
+  width: 100%;
+  max-width: 1680px;
+  margin-left: auto;
+  margin-right: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* 间距交给 gap 统一管理，抹掉各页面零散的 margin */
+.glass-main .page-wrap > *,
+.glass-main .dashboard-wrap > * {
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+}
+
+/* 页头后的分割线：内容区里是纯噪音，直接去掉 */
+.glass-main .el-divider--horizontal {
+  display: none !important;
+}
+
+.glass-main .el-page-header {
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+/* ---------- 2. 卡片：更轻的底、更细的边 ---------- */
+.glass-main .el-card {
+  background: rgba(20, 28, 48, 0.72) !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border-radius: 14px !important;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset !important;
+}
+
+.glass-main .el-card__header {
+  padding: 14px 18px !important;
+  background: transparent !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
+}
+
+.glass-main .el-card__body {
+  padding: 16px 18px;
+}
+
+/* ---------- 3. 搜索栏：降级为「工具条」而不是卡片 ---------- */
+.glass-main .search-bar {
+  background: rgba(255, 255, 255, 0.03) !important;
+  border-color: rgba(255, 255, 255, 0.06) !important;
+}
+
+.glass-main .search-bar > .el-card__body {
+  padding: 12px 16px !important;
+}
+
+.glass-main .search-bar .el-form--inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+
+.glass-main .search-bar .el-form-item {
+  margin: 0 !important;
+}
+
+.glass-main .search-bar .el-form-item__label {
+  padding-right: 8px !important;
+  font-size: 13px;
+  color: var(--glass-text-muted) !important;
+}
+
+.glass-main .search-bar .el-input__wrapper,
+.glass-main .search-bar .el-select__wrapper {
+  min-height: 34px;
+  border-radius: 9px !important;
+}
+
+/* ---------- 4. 表格：去网格线 / 去斑马纹 / 不换行 ---------- */
+.glass-main .table-card {
+  overflow: hidden;
+}
+
+/* 表格贴满卡片，分页单独成底栏 */
+.glass-main .table-card > .el-card__body {
+  padding: 0 !important;
+}
+
+.glass-main .el-table {
+  font-size: 13px;
+  --el-table-border-color: transparent;
+  --el-table-tr-bg-color: transparent;
+}
+
+/* 单元格：单行 + 省略号，杜绝「昵称折成三行」这类撑高 */
+.glass-main .el-table .cell {
+  padding: 0 14px;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.glass-main .el-table th.el-table__cell:first-child .cell,
+.glass-main .el-table td.el-table__cell:first-child .cell {
+  padding-left: 18px;
+}
+
+/* 表头：弱化背景、缩小字号，只保留一条底线 */
+.glass-main .el-table th.el-table__cell {
+  height: 44px;
+  padding: 0;
+  background: rgba(255, 255, 255, 0.03) !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1) !important;
+}
+
+.glass-main .el-table th.el-table__cell .cell {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--glass-text-muted) !important;
+}
+
+/* 数据行：只留极淡的分隔线 */
+.glass-main .el-table td.el-table__cell {
+  height: 50px;
+  padding: 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05) !important;
+}
+
+/* 干掉竖向网格线与外框 —— 杂乱感的最大来源 */
+.glass-main .el-table--border .el-table__cell {
+  border-right: none !important;
+}
+
+.glass-main .el-table--border,
+.glass-main .el-table--group {
+  border: none !important;
+}
+
+/* 干掉斑马纹：隔行底色会让「读一行数据」变成「读色块」 */
+.glass-main .el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell {
+  background: transparent !important;
+}
+
+.glass-main .el-table__body tr:hover > td.el-table__cell,
+.glass-main .el-table__body tr.hover-row > td.el-table__cell {
+  background: rgba(91, 157, 255, 0.07) !important;
+}
+
+.glass-main .el-table__inner-wrapper::before {
+  display: none !important;
+}
+
+/* ---------- 5. 标签：去边框、压扁、降饱和 ---------- */
+.glass-main .el-tag {
+  height: 22px;
+  line-height: 20px;
+  padding: 0 8px !important;
+  font-size: 12px;
+  font-weight: 500;
+  border: none !important;
+  border-radius: 6px !important;
+}
+
+.glass-main .el-tag--primary {
+  background: rgba(91, 157, 255, 0.14) !important;
+  color: #8fbcff !important;
+}
+
+.glass-main .el-tag--success {
+  background: rgba(93, 211, 158, 0.14) !important;
+  color: #79dcae !important;
+}
+
+.glass-main .el-tag--warning {
+  background: rgba(240, 185, 92, 0.14) !important;
+  color: #f2c678 !important;
+}
+
+.glass-main .el-tag--danger {
+  background: rgba(255, 107, 122, 0.14) !important;
+  color: #ff8d99 !important;
+}
+
+.glass-main .el-tag--info {
+  background: rgba(150, 160, 180, 0.12) !important;
+  color: #98a5bd !important;
+}
+
+/* ---------- 6. 右侧固定操作列：与卡片同色，不再是一块突兀的黑板 ---------- */
+.glass-main .el-table th.el-table-fixed-column--right {
+  background: #161e34 !important;
+  font-weight: 600;
+}
+
+.glass-main .el-table td.el-table-fixed-column--right {
+  background: #131b2f !important;
+}
+
+.glass-main .el-table__body tr:hover > td.el-table-fixed-column--right,
+.glass-main .el-table__body tr.hover-row > td.el-table-fixed-column--right {
+  background: #1a2440 !important;
+}
+
+.glass-main .el-table td.el-table-fixed-column--right.is-first-column,
+.glass-main .el-table th.el-table-fixed-column--right.is-first-column {
+  border-left: 1px solid rgba(255, 255, 255, 0.06) !important;
+  box-shadow: -10px 0 14px -10px rgba(0, 0, 0, 0.5);
+}
+
+.glass-main .el-table__fixed-right-patch {
+  background: #161e34 !important;
+}
+
+/* 操作列按钮：统一成小号「幽灵按钮」，主操作仍然醒目 */
+.glass-main .el-table .el-button {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: 6px !important;
+  box-shadow: none !important;
+}
+
+.glass-main .el-table .el-button.is-link {
+  padding: 0 6px;
+}
+
+.glass-main .el-table .el-button.is-link:hover {
+  background: rgba(255, 255, 255, 0.06) !important;
+}
+
+.glass-main .el-table .el-button--primary:not(.is-link) {
+  background: rgba(91, 157, 255, 0.16) !important;
+  border-color: rgba(91, 157, 255, 0.35) !important;
+  color: #8fbcff !important;
+}
+
+.glass-main .el-table .el-button--danger:not(.is-link) {
+  background: rgba(255, 107, 122, 0.14) !important;
+  border-color: rgba(255, 107, 122, 0.32) !important;
+  color: #ff8d99 !important;
+}
+
+.glass-main .el-table .el-button--success:not(.is-link) {
+  background: rgba(93, 211, 158, 0.14) !important;
+  border-color: rgba(93, 211, 158, 0.32) !important;
+  color: #79dcae !important;
+}
+
+/* ---------- 7. 分页：成为表格卡片的一部分 ---------- */
+.glass-main .table-card .pager {
+  margin: 0 !important;
+  padding: 12px 16px;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+/* ---------- 8. 横向滚动条：常驻、加粗、可见 ---------- */
+.glass-main .el-table .el-scrollbar__bar.is-horizontal {
+  height: 10px;
+  bottom: 2px;
+  opacity: 1;
+}
+
+.glass-main .el-table .el-scrollbar__bar.is-horizontal .el-scrollbar__thumb {
+  background: rgba(91, 157, 255, 0.5);
+  border-radius: 5px;
+}
+
+.glass-main .el-table .el-scrollbar__bar.is-horizontal .el-scrollbar__thumb:hover {
+  background: rgba(91, 157, 255, 0.8);
+}
+
+/* ---------- 9. 看板：指标卡自适应 + 两张图并排 ---------- */
+.glass-main .dashboard-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.glass-main .dashboard-wrap > .dashboard-toolbar,
+.glass-main .dashboard-wrap > .stat-grid {
+  grid-column: 1 / -1;
+}
+
+.glass-main .stat-grid {
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)) !important;
+  gap: 14px !important;
+}
+
+.glass-main .stat-card {
+  height: auto !important;
+}
+
+.glass-main .stat-card > .el-card__body {
+  padding: 18px !important;
+}
+
+.glass-main .stat-icon {
+  font-size: 30px !important;
+}
+
+@media (max-width: 1180px) {
+  .glass-main .dashboard-wrap {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 900px) {
+  .glass-main {
+    padding: 14px 14px 20px !important;
+  }
 }

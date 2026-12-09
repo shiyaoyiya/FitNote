@@ -6,7 +6,7 @@
  * 职责：管理已经审核通过、对外展示在 C 端模板广场的模板——
  *       按关键词/排序分页查看；在线预览模板详情；
  *       设置/取消"官方推荐"（含排序权重，数字越大越靠前）；
- *       强制下架已上架模板（必填不少于10字原因）；逻辑删除模板。
+ *       强制下架已上架模板（必填原因，不限字数）；逻辑删除模板。
  * 数据流：
  *   GET  /template/square/page                  广场分页列表（复用 C 端公开接口，仅 status=1）
  *   GET  /template/square/{id}                 模板详情（含 templateData 原始 JSON）
@@ -17,116 +17,113 @@
  -->
 <template>
   <div class="page-wrap">
-    <!-- 搜索栏：关键词名称模糊 + 排序方式（最新/热度） -->
-    <el-card shadow="never" class="search-bar glass-card">
-      <el-form :inline="true" :model="query" @submit.prevent>
-        <el-form-item label="关键词">
-          <el-input
-            v-model="query.keyword"
-            placeholder="名称模糊"
-            clearable
-            style="width: 200px"
-            class="glass-input"
-            @keyup.enter="handleSearch"
-          />
-        </el-form-item>
-        <el-form-item label="排序">
-          <el-select v-model="query.sort" style="width: 120px" class="glass-select">
-            <el-option label="最新" value="latest" />
-            <el-option label="热度" value="hot" />
-          </el-select>
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" :icon="Search" class="glass-btn-primary" @click="handleSearch">搜索</el-button>
-          <el-button :icon="Refresh" class="glass-btn" @click="handleReset">重置</el-button>
-        </el-form-item>
-      </el-form>
-    </el-card>
+    <!-- 工具条：名称搜索 + 排序分段 + 重置（吸顶，不是卡片） -->
+    <div class="toolbar">
+      <el-input
+        v-model="query.keyword"
+        placeholder="搜索模板名称"
+        clearable
+        class="search-input"
+        :prefix-icon="Search"
+        @input="debouncedSearch"
+        @keyup.enter="handleSearch"
+      />
+      <div class="seg">
+        <button
+          v-for="opt in sortOptions"
+          :key="opt.value"
+          type="button"
+          class="seg-btn"
+          :class="{ on: query.sort === opt.value }"
+          @click="handleSort(opt.value)"
+        >{{ opt.label }}</button>
+      </div>
+      <span class="spacer"></span>
+      <el-button :icon="Refresh" @click="handleReset">重置</el-button>
+    </div>
 
-    <!-- 表格 -->
-    <el-card shadow="never" class="table-card glass-card glass-loading">
-      <el-table v-loading="loading" :data="tableData" border stripe style="width: 100%" class="glass-table" scrollbar-always-on>
-        <el-table-column prop="id" label="ID" width="70" />
-        <el-table-column prop="name" label="名称" min-width="160" show-overflow-tooltip />
-        <el-table-column prop="userName" label="分享人" width="120" show-overflow-tooltip />
-        <el-table-column label="官方" width="80">
-          <template #default="{ row }">
-            <el-tag v-if="row.isOfficial === 1" type="primary" class="glass-tag">官方</el-tag>
-            <span v-else style="color:var(--glass-text-muted)">-</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="排序权重" width="130">
-          <template #default="{ row }">
+    <!-- 列表：11 列宽表改为两行式列表行，热度收进第二行小字，权重仍可点数字直接改 -->
+    <el-card shadow="never" class="list-card">
+      <div class="list-head">
+        <div>模板</div>
+        <div>官方</div>
+        <div class="right">排序权重</div>
+        <div>创建时间</div>
+        <div></div>
+      </div>
+
+      <div v-loading="loading" class="list-body">
+        <div v-if="!tableData.length && !loading" class="empty">没有匹配的模板</div>
+
+        <div
+          v-for="row in tableData"
+          :key="row.id"
+          class="row clickable"
+          @click="openDetail(row)"
+        >
+          <div class="who">
+            <div class="cover" :style="{ background: row.coverColor || '#379bff' }"></div>
+            <div class="who-text">
+              <div class="t1">{{ row.name || '—' }}</div>
+              <div class="t2">
+                分享人 {{ row.userName || '—' }} · 浏览 {{ row.viewCount ?? 0 }} ·
+                收藏 {{ row.collectCount ?? 0 }} · 下载 {{ row.downloadCount ?? 0 }}
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <span v-if="row.isOfficial === 1" class="badge">官方</span>
+            <span v-else class="meta">—</span>
+          </div>
+
+          <div class="right" @click.stop>
             <el-input
               v-if="editingId === row.id"
               v-model.number="editWeight"
               type="number"
               size="small"
-              style="width: 90px"
-              class="glass-input"
+              class="weight-input"
               @blur="submitInlineEdit(row)"
               @keyup.enter="submitInlineEdit(row)"
             />
-            <span v-else class="weight-cell" @click="startEdit(row)">{{ row.sortWeight ?? 0 }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column prop="viewCount" label="浏览数" width="90" />
-        <el-table-column prop="collectCount" label="收藏数" width="90" />
-        <el-table-column prop="downloadCount" label="下载数" width="90" />
-        <el-table-column label="创建时间" width="160">
-          <template #default="{ row }">{{ formatTime(row.createTime) }}</template>
-        </el-table-column>
-        <el-table-column label="操作" width="320" fixed="right">
-          <template #default="{ row }">
-            <el-button
-              type="primary"
-              link
-              size="small"
-              @click="openDetail(row)"
-            >查看详情</el-button>
-            <el-button
-              v-hasPerm="'template:official'"
-              v-if="row.isOfficial !== 1"
-              type="primary"
-              link
-              size="small"
-              @click="openOfficial(row)"
-            >设为官方</el-button>
-            <el-button
-              v-hasPerm="'template:official'"
-              v-else
-              type="warning"
-              link
-              size="small"
-              @click="handleCancelOfficial(row)"
-            >取消官方</el-button>
-            <el-button
-              v-hasPerm="'template:square'"
-              type="danger"
-              link
-              size="small"
-              @click="openOffline(row)"
-            >下架</el-button>
-            <el-popconfirm
-              title="确定删除该模板吗？此操作不可恢复"
-              @confirm="handleDelete(row)"
-            >
-              <template #reference>
-                <el-button v-hasPerm="'template:square'" type="danger" link size="small">删除</el-button>
-              </template>
-            </el-popconfirm>
-          </template>
-        </el-table-column>
-      </el-table>
+            <span v-else class="weight-cell num" @click="startEdit(row)">{{ row.sortWeight ?? 0 }}</span>
+          </div>
 
-      <div class="pager glass-pagination">
+          <div class="meta num">{{ formatTime(row.createTime) }}</div>
+
+          <div class="right" @click.stop>
+            <el-dropdown trigger="click" @command="cmd => handleCommand(cmd, row)">
+              <button class="more" type="button">⋯</button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="detail">查看详情</el-dropdown-item>
+                  <el-dropdown-item
+                    v-if="row.isOfficial !== 1"
+                    command="official"
+                    v-hasPerm="'template:official'"
+                  >设为官方</el-dropdown-item>
+                  <el-dropdown-item
+                    v-else
+                    command="cancelOfficial"
+                    v-hasPerm="'template:official'"
+                  >取消官方</el-dropdown-item>
+                  <el-dropdown-item command="offline" divided v-hasPerm="'template:square'">下架</el-dropdown-item>
+                  <el-dropdown-item command="delete" v-hasPerm="'template:square'">删除</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+          </div>
+        </div>
+      </div>
+
+      <div class="pager">
         <el-pagination
           v-model:current-page="query.page"
           v-model:page-size="query.size"
           :total="total"
           :page-sizes="[10, 20, 50, 100]"
           layout="total, sizes, prev, pager, next, jumper"
-          background
           @size-change="handleSearch"
           @current-change="fetchList"
         />
@@ -149,14 +146,12 @@
     <!-- 下架弹窗 -->
     <el-dialog v-model="offlineVisible" title="强制下架" width="500px" class="glass-dialog">
       <el-form ref="offlineFormRef" :model="offlineForm" :rules="offlineRules" label-position="top">
-        <el-form-item label="下架原因（驳回原因，不少于10字）" prop="rejectReason">
+        <el-form-item label="下架原因（驳回原因）" prop="rejectReason">
           <el-input
             v-model="offlineForm.rejectReason"
             type="textarea"
             :rows="4"
-            maxlength="200"
-            show-word-limit
-            placeholder="请填写下架原因，不少于10字"
+            placeholder="请填写下架原因（用户端会展示该原因）"
             class="glass-input"
           />
         </el-form-item>
@@ -249,14 +244,14 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { debounce } from '@/utils/debounce'
 import { Search, Refresh } from '@element-plus/icons-vue'
 import { getSquareList, getSquareDetail, setOfficial, deleteSquareTemplate, offlineSquareTemplate } from '@/api/template'
 // 接口汇总（api/template.js 封装）：
 //   GET    /template/square/page                  广场分页（公开口径，仅返回已上架模板）
 //   GET    /template/square/{id}                 模板详情
 //   PUT    /admin/template/square/{id}/official  设为/取消官方、改排序权重
-//   PUT    /admin/template/square/{id}/offline   强制下架（原因不少于10字）
+//   PUT    /admin/template/square/{id}/offline   强制下架（原因必填，不限字数）
 //   DELETE /admin/template/square/{id}           逻辑删除
 
 // ===== 列表状态 =====
@@ -343,11 +338,10 @@ async function handleCancelOfficial(row) {
 const offlineVisible = ref(false)
 const offlineFormRef = ref(null)
 const offlineForm = reactive({ id: null, rejectReason: '' })
-// 表单校验：下架原因必填且不少于10字（与后端约束一致）
+// 表单校验：下架原因必填（与后端约束一致）；字数不设限制
 const offlineRules = {
   rejectReason: [
-    { required: true, message: '下架原因必填', trigger: 'blur' },
-    { min: 10, message: '原因不少于10字', trigger: 'blur' }
+    { required: true, whitespace: true, message: '下架原因必填', trigger: 'blur' }
   ]
 }
 
@@ -410,6 +404,37 @@ function handleSearch() {
   fetchList()
 }
 
+/** 输入即搜：300ms 防抖，避免每敲一个字符就打一次接口 */
+const debouncedSearch = debounce(handleSearch, 300)
+
+// 排序分段：latest 最新 / hot 热度
+const sortOptions = [
+  { label: '最新', value: 'latest' },
+  { label: '热度', value: 'hot' }
+]
+
+function handleSort(value) {
+  query.sort = value
+  handleSearch()
+}
+
+/** 操作菜单分发：把「⋯」下拉里的命令映射到原来的处理函数；删除走二次确认 */
+async function handleCommand(cmd, row) {
+  if (cmd === 'detail') openDetail(row)
+  else if (cmd === 'official') openOfficial(row)
+  else if (cmd === 'cancelOfficial') handleCancelOfficial(row)
+  else if (cmd === 'offline') openOffline(row)
+  else if (cmd === 'delete') {
+    try {
+      await ElMessageBox.confirm('确定删除该模板吗？此操作不可恢复', '危险操作', { type: 'error' })
+      await handleDelete(row)
+    } catch (e) {
+      // 点取消静默返回
+      if (e === 'cancel' || e?.toString?.().includes('cancel')) return
+    }
+  }
+}
+
 /** 重置筛选条件到默认值后重新查询 */
 function handleReset() {
   query.keyword = ''
@@ -469,25 +494,159 @@ onMounted(fetchList)
 </script>
 
 <style scoped>
-.page-wrap { padding: 16px; }
-.search-bar { margin-bottom: 16px; }
-.search-bar :deep(.el-form-item) { margin-bottom: 0; }
-.table-card :deep(.el-card__body) { padding: 16px; }
-.pager {
-  margin-top: 16px;
+/* ---------- 工具条 ---------- */
+.toolbar {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  gap: 10px;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  padding: 2px 0 12px;
 }
+
+.search-input { flex: 1; max-width: 360px; }
+.spacer { flex: 1; }
+
+.seg {
+  display: inline-flex;
+  padding: 2px;
+  background: rgba(16, 24, 40, .05);
+  border-radius: var(--radius-sm);
+}
+
+.seg-btn {
+  height: 30px;
+  padding: 0 12px;
+  border: none;
+  background: transparent;
+  border-radius: 4px;
+  color: var(--text-2);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background .15s, color .15s;
+}
+
+.seg-btn:hover { color: var(--text); }
+
+.seg-btn.on {
+  background: var(--surface-solid);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .08);
+}
+
+/* ---------- 列表 ---------- */
+.list-card { overflow: hidden; }
+.list-card :deep(.el-card__body) { padding: 0; }
+
+.list-head,
+.row {
+  display: grid;
+  grid-template-columns: minmax(260px, 2.6fr) 90px 110px 170px 48px;
+  align-items: center;
+  gap: 16px;
+  padding: 0 18px;
+}
+
+.list-head {
+  height: 38px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .3px;
+  color: var(--text-3);
+  border-bottom: 1px solid var(--line-solid);
+}
+
+.row {
+  min-height: 62px;
+  padding-top: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(16, 24, 40, .05);
+}
+
+.row:last-child { border-bottom: none; }
+.row.clickable { cursor: pointer; }
+.row:hover { background: var(--accent-soft); }
+
+.who { display: flex; align-items: center; gap: 12px; min-width: 0; }
+
+.cover {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 8px;
+}
+
+.who-text { min-width: 0; }
+.t1, .t2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.t1 { font-weight: 600; color: var(--text); }
+.t2 { font-size: 12.5px; color: var(--text-3); }
+
+.meta {
+  font-size: 13px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.num { font-variant-numeric: tabular-nums; }
+.right { text-align: right; }
+
+/* 官方标记：小号强调色文字标签，不用实心色块 */
+.badge {
+  display: inline-block;
+  height: 20px;
+  padding: 0 7px;
+  line-height: 20px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
 .weight-cell {
   cursor: pointer;
   display: inline-block;
   min-width: 40px;
   padding: 2px 6px;
   border-radius: 4px;
+  font-size: 13px;
+  color: var(--text-2);
 }
-.weight-cell:hover {
-  background: #ecf5ff;
-  color: #409eff;
+
+.weight-cell:hover { background: var(--accent-soft); color: var(--accent); }
+.weight-input { width: 90px; }
+
+.more {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-3);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.more:hover { background: var(--surface-2); color: var(--text); }
+
+.empty {
+  padding: 48px 0;
+  text-align: center;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.pager {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  padding: 12px 18px;
+  border-top: 1px solid var(--line-solid);
 }
 
 /* —— 详情弹窗 —— */

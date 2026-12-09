@@ -125,7 +125,7 @@ public class FeedbackServiceImpl implements FeedbackService {
             vo.setUserId(f.getUserId());
             SysUser u = uMap.get(f.getUserId());
             if (u != null) {
-                vo.setUserName(u.getNickname() == null ? u.getUsername() : u.getNickname());
+                vo.setUserName(u.getUsername());
                 vo.setUserAvatar(u.getAvatarUrl());
             }
             vo.setCategory(f.getCategory());

@@ -15,81 +15,92 @@
  -->
 <template>
   <div class="page-wrap">
-    <el-page-header @back="$router.back()" :title="$route.meta.title || '反馈列表'" class="glass-page-header" />
-    <el-divider class="glass-divider" />
+    <!-- 工具条：标题搜索 + 状态分段 + 分类下拉 + 重置（吸顶，不是卡片） -->
+    <div class="toolbar">
+      <el-input
+        v-model="query.keyword"
+        placeholder="搜索反馈标题"
+        clearable
+        class="search-input"
+        :prefix-icon="Search"
+        @input="debouncedSearch"
+        @keyup.enter="handleSearch"
+      />
+      <div class="seg">
+        <button
+          v-for="opt in statusOptions"
+          :key="opt.value"
+          type="button"
+          class="seg-btn"
+          :class="{ on: String(query.status ?? 'all') === opt.value }"
+          @click="handleStatus(opt.value)"
+        >{{ opt.label }}</button>
+      </div>
+      <el-select v-model="query.category" clearable placeholder="全部分类" class="cat-select">
+        <el-option label="产品建议" :value="1" />
+        <el-option label="Bug 反馈" :value="2" />
+        <el-option label="数据问题" :value="3" />
+        <el-option label="其他" :value="4" />
+      </el-select>
+      <span class="spacer"></span>
+      <el-button :icon="Refresh" @click="handleReset">重置</el-button>
+    </div>
 
-    <!-- 搜索栏：标题关键词 + 状态 + 分类三个筛选 -->
-    <el-card shadow="never" class="search-bar glass-card">
-      <el-form :inline="true" :model="query" @submit.prevent>
-        <el-form-item label="关键词">
-          <el-input v-model="query.keyword" placeholder="标题模糊" clearable style="width:200px" class="glass-input" @keyup.enter="handleSearch" />
-        </el-form-item>
-        <el-form-item label="状态">
-          <el-select v-model="query.status" clearable placeholder="全部" style="width:120px" class="glass-select">
-            <el-option label="待处理" :value="0" />
-            <el-option label="处理中" :value="1" />
-            <el-option label="已解决" :value="2" />
-            <el-option label="已拒绝" :value="3" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="分类">
-          <el-select v-model="query.category" clearable placeholder="全部" style="width:120px" class="glass-select">
-            <el-option label="产品建议" :value="1" />
-            <el-option label="Bug 反馈" :value="2" />
-            <el-option label="数据问题" :value="3" />
-            <el-option label="其他" :value="4" />
-          </el-select>
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" :icon="Search" class="glass-btn-primary" @click="handleSearch">搜索</el-button>
-          <el-button :icon="Refresh" class="glass-btn" @click="handleReset">重置</el-button>
-        </el-form-item>
-      </el-form>
-    </el-card>
+    <!-- 列表：9 列宽表改为两行式列表行，点击整行打开处理抽屉 -->
+    <el-card shadow="never" class="list-card">
+      <div class="list-head">
+        <div>反馈</div>
+        <div>分类</div>
+        <div>状态</div>
+        <div>处理人</div>
+        <div>提交时间</div>
+        <div></div>
+      </div>
 
-    <!-- 反馈表格：用户列带头像；状态机 0待处理/1处理中/2已解决/3已拒绝 用不同色 tag -->
-    <el-card shadow="never" class="table-card glass-card glass-loading">
-      <el-table v-loading="loading" :data="tableData" border stripe style="width:100%" class="glass-table" scrollbar-always-on>
-        <el-table-column prop="id" label="ID" width="70" />
-        <el-table-column label="用户" width="140">
-          <template #default="{ row }">
-            <div style="display:flex;align-items:center;gap:8px;overflow:hidden">
-              <el-avatar :size="28" :src="row.userAvatar">{{ (row.userName || 'U').charAt(0) }}</el-avatar>
-              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ row.userName || '用户#' + row.userId }}</span>
+      <div v-loading="loading" class="list-body">
+        <div v-if="!tableData.length && !loading" class="empty">没有匹配的反馈</div>
+
+        <div
+          v-for="row in tableData"
+          :key="row.id"
+          class="row clickable"
+          @click="openDetail(row.id)"
+        >
+          <div class="who">
+            <div class="avatar">
+              <img v-if="row.userAvatar" :src="row.userAvatar" alt="" />
+              <span v-else>{{ (row.userName || 'U').charAt(0) }}</span>
             </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="分类" width="110">
-          <template #default="{ row }">{{ row.categoryText || '—' }}</template>
-        </el-table-column>
-        <el-table-column prop="title" label="标题" min-width="220" show-overflow-tooltip />
-        <el-table-column label="状态" width="100">
-          <template #default="{ row }">
-            <el-tag v-if="row.status === 0" type="warning" class="glass-tag">待处理</el-tag>
-            <el-tag v-else-if="row.status === 1" type="primary" class="glass-tag">处理中</el-tag>
-            <el-tag v-else-if="row.status === 2" type="success" class="glass-tag">已解决</el-tag>
-            <el-tag v-else type="danger" class="glass-tag">已拒绝</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="handlerAdminName" label="处理人" width="110" show-overflow-tooltip />
-        <el-table-column label="创建时间" width="160">
-          <template #default="{ row }">{{ formatTime(row.createTime) }}</template>
-        </el-table-column>
-        <el-table-column label="操作" width="140" fixed="right">
-          <template #default="{ row }">
-            <el-button link size="small" type="primary" v-hasPerm="'feedback:list'" @click="openDetail(row.id)">查看/处理</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
+            <div class="who-text">
+              <div class="t1">{{ row.title }}</div>
+              <div class="t2">{{ row.userName || '用户#' + row.userId }} · #{{ row.id }}</div>
+            </div>
+          </div>
 
-      <div class="pager glass-pagination">
+          <div class="meta">{{ row.categoryText || '—' }}</div>
+
+          <div>
+            <span class="dot" :class="statusClass(row.status)">
+              <i></i>{{ statusText(row.status) }}
+            </span>
+          </div>
+
+          <div class="meta">{{ row.handlerAdminName || '—' }}</div>
+          <div class="meta num">{{ formatTime(row.createTime) }}</div>
+
+          <div class="right">
+            <button class="more" type="button">处理</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="pager">
         <el-pagination
           v-model:current-page="query.page"
           v-model:page-size="query.size"
           :total="total"
           :page-sizes="[10, 20, 50, 100]"
           layout="total, sizes, prev, pager, next, jumper"
-          background
           @size-change="handleSearch"
           @current-change="fetchList"
         />
@@ -178,7 +189,7 @@
 
 <script setup>
 import { reactive, ref, computed, onMounted } from 'vue'
-import { ElMessage } from 'element-plus'
+import { debounce } from '@/utils/debounce'
 import { Search, Refresh } from '@element-plus/icons-vue'
 // 反馈分页/详情/处理接口（@/api/feedback.js）
 import { getFeedbackPage, getFeedbackDetail, handleFeedback } from '@/api/feedback'
@@ -229,6 +240,37 @@ async function fetchList() {
 }
 
 function handleSearch() { query.page = 1; fetchList() }
+
+// 状态分段：'all' 是界面态，查询时换回 null
+const statusOptions = [
+  { label: '全部', value: 'all' },
+  { label: '待处理', value: '0' },
+  { label: '处理中', value: '1' },
+  { label: '已解决', value: '2' },
+  { label: '已拒绝', value: '3' }
+]
+
+function handleStatus(value) {
+  query.status = value === 'all' ? null : Number(value)
+  handleSearch()
+}
+
+// 状态机 0待处理/1处理中/2已解决/3已拒绝：文字 + 圆点，不再用彩色标签
+function statusText(s) {
+  if (s === 0) return '待处理'
+  if (s === 1) return '处理中'
+  if (s === 2) return '已解决'
+  return '已拒绝'
+}
+
+function statusClass(s) {
+  if (s === 2) return 'ok'
+  if (s === 3) return 'no'
+  if (s === 1) return 'busy'
+  return ''
+}
+/** 输入即搜：300ms 防抖，避免每敲一个字符就打一次接口 */
+const debouncedSearch = debounce(handleSearch, 300)
 function handleReset() {
   Object.assign(query, { page: 1, size: 10, keyword: '', status: null, category: null, userId: null })
   fetchList()
@@ -268,10 +310,164 @@ onMounted(fetchList)
 </script>
 
 <style scoped>
-.page-wrap { padding: 16px; }
-.search-bar { margin-bottom: 12px; }
-.table-card .pager { margin-top: 16px; text-align: right; }
+/* ---------- 工具条 ---------- */
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  padding: 2px 0 12px;
+}
+
+.search-input { flex: 1; max-width: 360px; }
+.cat-select { width: 140px; }
+.spacer { flex: 1; }
+
+.seg {
+  display: inline-flex;
+  padding: 2px;
+  background: rgba(16, 24, 40, .05);
+  border-radius: var(--radius-sm);
+}
+
+.seg-btn {
+  height: 30px;
+  padding: 0 12px;
+  border: none;
+  background: transparent;
+  border-radius: 4px;
+  color: var(--text-2);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background .15s, color .15s;
+}
+
+.seg-btn:hover { color: var(--text); }
+
+.seg-btn.on {
+  background: var(--surface-solid);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .08);
+}
+
+/* ---------- 列表 ---------- */
+.list-card { overflow: hidden; }
+.list-card :deep(.el-card__body) { padding: 0; }
+
+.list-head,
+.row {
+  display: grid;
+  grid-template-columns: minmax(240px, 2.4fr) 120px 110px 130px 180px 64px;
+  align-items: center;
+  gap: 16px;
+  padding: 0 18px;
+}
+
+.list-head {
+  height: 38px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .3px;
+  color: var(--text-3);
+  border-bottom: 1px solid var(--line-solid);
+}
+
+.row {
+  min-height: 62px;
+  padding-top: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(16, 24, 40, .05);
+}
+
+.row:last-child { border-bottom: none; }
+.row.clickable { cursor: pointer; }
+.row:hover { background: var(--accent-soft); }
+
+.who { display: flex; align-items: center; gap: 12px; min-width: 0; }
+
+.avatar {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+  font-weight: 650;
+  font-size: 13px;
+  overflow: hidden;
+}
+
+.avatar img { width: 100%; height: 100%; object-fit: cover; }
+
+.who-text { min-width: 0; }
+.t1, .t2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.t1 { font-weight: 600; color: var(--text); }
+.t2 { font-size: 12.5px; color: var(--text-3); }
+
+.meta {
+  font-size: 13px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.num { font-variant-numeric: tabular-nums; }
+.right { text-align: right; }
+
+.dot { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--text-2); }
+.dot i { width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); flex: none; }
+.dot.ok i { background: var(--ok); }
+.dot.no i { background: var(--danger); }
+.dot.busy i { background: var(--accent); }
+
+/* 行尾的「处理」动作按钮：轻描边，不抢主信息 */
+.more {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--line-solid);
+  border-radius: var(--radius-sm);
+  background: var(--surface-solid);
+  color: var(--text-2);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.more:hover { border-color: var(--accent); color: var(--accent); }
+
+.empty {
+  padding: 48px 0;
+  text-align: center;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.pager {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  padding: 12px 18px;
+  border-top: 1px solid var(--line-solid);
+}
+
 .detail-box { padding: 4px; }
 .content-box { white-space: pre-wrap; line-height: 1.6; max-height: 240px; overflow: auto; }
 .handle-panel { margin-top: 8px; }
+
+@media (max-width: 1100px) {
+  .list-head, .row {
+    grid-template-columns: minmax(200px, 2fr) 110px 160px 64px;
+  }
+  .list-head > :nth-child(2),
+  .row > :nth-child(2),
+  .list-head > :nth-child(4),
+  .row > :nth-child(4) {
+    display: none;
+  }
+}
 </style>

@@ -54,7 +54,7 @@ public class TemplateLoadHelper {
         if (userIds == null || userIds.isEmpty()) return Collections.emptyMap();
         return userMapper.selectBatchIds(userIds).stream()
                 .collect(Collectors.toMap(SysUser::getId,
-                        u -> (u.getNickname() != null && !u.getNickname().isEmpty()) ? u.getNickname() : u.getUsername(),
+                        SysUser::getUsername,
                         (a, b) -> a));
     }
 
@@ -62,7 +62,7 @@ public class TemplateLoadHelper {
         if (userId == null) return null;
         SysUser u = userMapper.selectById(userId);
         if (u == null) return null;
-        return (u.getNickname() != null && !u.getNickname().isEmpty()) ? u.getNickname() : u.getUsername();
+        return u.getUsername();
     }
 
     public void fillSquareBase(SquareTemplateVO vo, SharedTemplate t, List<TagVO> tags, String userName) {

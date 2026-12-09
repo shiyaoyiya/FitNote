@@ -1,8 +1,8 @@
-import request from '@/utils/request'
+import request, { cachedGet } from '@/utils/request'
 
 // 管理员列表
 export function getAdminList(params) {
-  return request({ url: '/admin/list', method: 'get', params })
+  return cachedGet('/admin/list', { params }, 3000)
 }
 
 // 新增/编辑管理员
@@ -27,14 +27,14 @@ export function deleteAdmin(id) {
 
 // ---------- 账号菜单配置 ----------
 
-// 菜单树（完整3级含按钮）
+// 菜单树（完整3级含按钮）—— 结构几乎不变，缓存 30 秒
 export function getMenuTree() {
-  return request({ url: '/admin/menu/tree', method: 'get' })
+  return cachedGet('/admin/menu/tree', {}, 30000)
 }
 
 // 某账号已选菜单ID列表
 export function getAdminMenuIds(adminId) {
-  return request({ url: '/admin/account/menu-ids', method: 'get', params: { adminId } })
+  return cachedGet('/admin/account/menu-ids', { params: { adminId } }, 5000)
 }
 
 // 保存账号菜单绑定

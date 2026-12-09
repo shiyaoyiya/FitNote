@@ -38,6 +38,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -51,7 +52,11 @@ public class BackupServiceImpl implements BackupService {
 
     private final BackupRecordMapper backupRecordMapper;
     private final SysUserMapper userMapper;
+    private final com.fitnote.support.BackupJsonCache backupJsonCache;
     private static final ObjectMapper objectMapper = new ObjectMapper();
+
+    /** 预览派生结果在 BackupJsonCache 中的命名空间（与部位分布等其它派生结果隔离） */
+    private static final String CACHE_NS_PREVIEW = "backup-preview";
 
     @Override
     public PageVO<BackupListVO> page(BackupQueryDTO query) {
@@ -74,24 +79,9 @@ public class BackupServiceImpl implements BackupService {
             return new PageVO<>(result.getTotal(), Collections.emptyList());
         }
 
-        // 惰性自愈：file_path 指向的文件已不存在（被清理 / 目录重建 / 历史路径漂移）的存活记录，
-        // 自动逻辑删除，避免列表展示"文件缺失"的悬空备份；删除后重新查询保证 total 与数据一致。
-        List<Long> missingIds = new ArrayList<>();
-        for (BackupRecord r : records) {
-            File f = StringUtils.hasText(r.getFilePath()) ? new File(r.getFilePath()) : null;
-            if (f == null || !f.exists() || !f.isFile()) {
-                missingIds.add(r.getId());
-            }
-        }
-        if (!missingIds.isEmpty()) {
-            log.info("[Backup] 检测到 {} 条备份文件缺失，自动逻辑删除，id={}", missingIds.size(), missingIds);
-            backupRecordMapper.deleteBatchIds(missingIds);
-            result = backupRecordMapper.selectPage(new Page<>(page, size), wrapper);
-            records = result.getRecords();
-            if (records.isEmpty()) {
-                return new PageVO<>(result.getTotal(), Collections.emptyList());
-            }
-        }
+        // 注意：这里不再做「文件是否存在」的磁盘 stat 与自动逻辑删除。
+        // 原实现会让列表查询对每条记录做一次 File.exists()，发现缺失还会二次重查并顺手删数据，
+        // 既拖慢列表又带来「查询产生副作用」。文件体检改由 scanMissingFiles() 定时/手动执行。
 
         Set<Long> userIds = records.stream()
                 .map(BackupRecord::getUserId)
@@ -101,8 +91,7 @@ public class BackupServiceImpl implements BackupService {
                 ? Collections.emptyMap()
                 : userMapper.selectBatchIds(userIds).stream()
                 .collect(Collectors.toMap(SysUser::getId,
-                        u -> u.getNickname() != null && !u.getNickname().isEmpty()
-                                ? u.getNickname() : u.getUsername(),
+                        SysUser::getUsername,
                         (a, b) -> a));
 
         List<BackupListVO> vos = records.stream()
@@ -117,6 +106,42 @@ public class BackupServiceImpl implements BackupService {
         BackupRecord existing = backupRecordMapper.selectById(id);
         if (existing == null) throw new BusinessException(ResultCode.NOT_FOUND, "备份记录不存在");
         backupRecordMapper.deleteById(id);
+        // 记录已删，顺手清掉该文件的解析缓存（key 含 mtime/length，理论上已自然失效，这里兜底）
+        backupJsonCache.invalidateAll();
+    }
+
+    /**
+     * 文件体检：分批检查备份记录对应的物理文件是否仍存在，
+     * 对缺失的记录做逻辑删除（清理悬空数据）。
+     *
+     * <p>从列表分页查询中剥离出来，避免「查询顺手做磁盘 IO + 删数据」。
+     * 每批限制条数，避免一次性扫全表造成 IO 尖峰。</p>
+     *
+     * @param batchSize 单批扫描条数（1~2000）
+     * @return 本次逻辑删除的记录数
+     */
+    @Override
+    public int scanMissingFiles(int batchSize) {
+        int limit = batchSize <= 0 ? 500 : Math.min(batchSize, 2000);
+        List<BackupRecord> records = backupRecordMapper.selectList(
+                new LambdaQueryWrapper<BackupRecord>()
+                        .select(BackupRecord::getId, BackupRecord::getFilePath)
+                        .orderByAsc(BackupRecord::getId)
+                        .last("LIMIT " + limit));
+        if (records == null || records.isEmpty()) return 0;
+
+        List<Long> missingIds = new ArrayList<>();
+        for (BackupRecord r : records) {
+            File f = StringUtils.hasText(r.getFilePath()) ? new File(r.getFilePath()) : null;
+            if (f == null || !f.exists() || !f.isFile()) {
+                missingIds.add(r.getId());
+            }
+        }
+        if (missingIds.isEmpty()) return 0;
+        log.info("[Backup] 文件体检：{} 条备份文件缺失，逻辑删除 id={}", missingIds.size(), missingIds);
+        backupRecordMapper.deleteBatchIds(missingIds);
+        backupJsonCache.invalidateAll();
+        return missingIds.size();
     }
 
     @Override
@@ -127,9 +152,7 @@ public class BackupServiceImpl implements BackupService {
         if (r.getUserId() != null) {
             SysUser u = userMapper.selectById(r.getUserId());
             if (u != null) {
-                String name = u.getNickname() != null && !u.getNickname().isEmpty()
-                        ? u.getNickname() : u.getUsername();
-                userNames = Collections.singletonMap(u.getId(), name);
+                userNames = Collections.singletonMap(u.getId(), u.getUsername());
             }
         }
         return toVO(r, userNames);
@@ -144,9 +167,7 @@ public class BackupServiceImpl implements BackupService {
         if (r.getUserId() != null) {
             SysUser u = userMapper.selectById(r.getUserId());
             if (u != null) {
-                String name = u.getNickname() != null && !u.getNickname().isEmpty()
-                        ? u.getNickname() : u.getUsername();
-                userNames = Collections.singletonMap(u.getId(), name);
+                userNames = Collections.singletonMap(u.getId(), u.getUsername());
             }
         }
         return toVO(r, userNames);
@@ -195,7 +216,16 @@ public class BackupServiceImpl implements BackupService {
 
     @Override
     public BackupPreviewVO getBackupPreview(Long id) {
-        JsonNode root = readBackupJson(id);
+        BackupRecord r = backupRecordMapper.selectById(id);
+        if (r == null) throw new BusinessException(ResultCode.NOT_FOUND, "备份记录不存在");
+        // 预览结果按「备份ID + 文件mtime + 文件长度」缓存：同一份文件重复打开直接命中，文件变更自动失效。
+        // namespace 必须与用户画像页的部位分布区分开，否则两者共用一个 key 会互相踩掉（预览全 0）。
+        String signature = backupJsonCache.signature(r);
+        return backupJsonCache.getDerived(CACHE_NS_PREVIEW, signature, BackupPreviewVO.class,
+                () -> buildPreview(readBackupJson(id)));
+    }
+
+    private BackupPreviewVO buildPreview(JsonNode root) {
         BackupPreviewVO vo = new BackupPreviewVO();
 
         // 基本信息
@@ -287,7 +317,7 @@ public class BackupServiceImpl implements BackupService {
 
     // --- 内部辅助方法 ---
 
-    /** 读取备份 JSON 文件并返回根节点 */
+    /** 读取备份 JSON 文件并返回根节点（走解析结果缓存，避免每次请求都读盘 + 全量解析） */
     private JsonNode readBackupJson(Long id) {
         BackupRecord r = backupRecordMapper.selectById(id);
         if (r == null) throw new BusinessException(ResultCode.NOT_FOUND, "备份记录不存在");
@@ -295,11 +325,11 @@ public class BackupServiceImpl implements BackupService {
         if (f == null || !f.exists() || !f.isFile()) {
             throw new BusinessException(ResultCode.NOT_FOUND, "备份文件不存在或已被清理");
         }
-        try {
-            return objectMapper.readTree(f);
-        } catch (IOException e) {
+        JsonNode root = backupJsonCache.load(r);
+        if (root == null) {
             throw new BusinessException(ResultCode.INTERNAL, "备份文件解析失败");
         }
+        return root;
     }
 
     /** 从备份 JSON 中提取模板列表 */
@@ -451,9 +481,9 @@ public class BackupServiceImpl implements BackupService {
             BackupDayVO vo = new BackupDayVO();
             vo.setDate(date);
 
-            // 动作列表
+            // 动作列表（先收集 entries 里的原始 key 顺序，最后再按模板 actionOrder 重排）
             List<String> actionNames = new ArrayList<>();
-            Map<String, List<       BackupDayActionEntryVO>> actionEntries = new HashMap<>();
+            Map<String, List<BackupDayActionEntryVO>> actionEntries = new HashMap<>();
             JsonNode entriesNode = dayNode.get("entries");
             java.math.BigDecimal dayVol = java.math.BigDecimal.ZERO;
             if (entriesNode != null && entriesNode.isObject()) {
@@ -527,9 +557,12 @@ public class BackupServiceImpl implements BackupService {
                     actionEntries.put(actionName, entryList);
                 }
             }
-            vo.setActionNames(actionNames);
+            // 动作顺序以当天模板的 actionOrder 为准（与小程序训练页渲染顺序一致），
+            // entries 的 key 顺序只代表「首次写入 storage 的先后」，新增动作后拖拽排序会与它脱节
+            List<String> orderedActionNames = orderActionNamesByTemplate(dayNode, actionNames);
+            vo.setActionNames(orderedActionNames);
             vo.setActionEntries(actionEntries);
-            vo.setActionCount(actionNames.size());
+            vo.setActionCount(orderedActionNames.size());
             vo.setTotalVolumeKg(dayVol);
 
             // 模板名列表
@@ -552,6 +585,52 @@ public class BackupServiceImpl implements BackupService {
         // 按日期倒序排列
         result.sort((a, b) -> b.getDate().compareTo(a.getDate()));
         return result;
+    }
+
+    /**
+     * 按当天训练模板的 actionOrder 重排动作名，让预览顺序与小程序训练页一致。
+     *
+     * <p>小程序训练页（pages/index/day.vue）渲染的动作顺序来自
+     * {@code dayData.templates[模板名].actionOrder}：用户新增动作会 push 到末尾，
+     * 之后在「管理动作」里拖拽排序会把它改写为拖拽后的位置，而 entries 对象的 key
+     * 顺序在那之后再也不会变。于是「新增动作 + 拖到中间」的日子里，
+     * entries 的 key 顺序会把该动作排在最后，预览就与实际顺序不符。</p>
+     *
+     * <p>因此以 actionOrder 为唯一顺序来源；actionOrder 里没有的动作（历史残留、外部导入）
+     * 再按 entries 原始顺序补在末尾，保证既不丢动作也不乱序。</p>
+     */
+    private List<String> orderActionNamesByTemplate(JsonNode dayNode, List<String> entryOrder) {
+        List<String> ordered = new ArrayList<>();
+        if (entryOrder == null || entryOrder.isEmpty()) return ordered;
+        Set<String> present = new HashSet<>(entryOrder);
+        Set<String> picked = new HashSet<>();
+
+        JsonNode templatesNode = dayNode == null ? null : dayNode.get("templates");
+        if (templatesNode != null && templatesNode.isObject()) {
+            List<JsonNode> tplNodes = new ArrayList<>();
+            for (JsonNode tpl : templatesNode) tplNodes.add(tpl);
+            // 小程序训练页只认「最后一个模板」（Object.keys(templates) 的末位），
+            // 因此倒序遍历模板，让主模板的顺序优先落地
+            for (int i = tplNodes.size() - 1; i >= 0; i--) {
+                JsonNode tpl = tplNodes.get(i);
+                if (tpl == null || !tpl.isObject()) continue;
+                JsonNode orderNode = tpl.get("actionOrder");
+                if (orderNode == null || !orderNode.isArray()) continue;
+                for (JsonNode n : orderNode) {
+                    if (n == null || !n.isTextual()) continue;
+                    String name = n.asText();
+                    if (name.isEmpty() || !present.contains(name) || picked.contains(name)) continue;
+                    picked.add(name);
+                    ordered.add(name);
+                }
+            }
+        }
+
+        // 兜底：actionOrder 未覆盖到的动作保持 entries 原始顺序
+        for (String name : entryOrder) {
+            if (picked.add(name)) ordered.add(name);
+        }
+        return ordered;
     }
 
     /** 从备份 data 节点中提取纪念日列表 */

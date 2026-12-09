@@ -51,4 +51,22 @@ public class AuthController {
         authService.bindWechatAccount(dto);
         return Result.ok();
     }
+
+    /**
+     * 忘记密码 - 预检：输入用户名后返回绑定邮箱的脱敏提示（如 1*********@qq.com）。
+     * 前端把这条提示放在邮箱输入框的 placeholder 上，要求用户输入完整邮箱。
+     */
+    @PostMapping("/user/forgot-password/precheck")
+    public Result<ForgotPasswordHintVO> precheckForgotPassword(@Valid @RequestBody ForgotPasswordPrecheckDTO dto) {
+        return Result.ok(authService.precheckForgotPassword(dto));
+    }
+
+    /**
+     * 忘记密码 - 保存新密码：用户名不存在 / 邮箱与绑定邮箱不一致时保存失败。
+     */
+    @PostMapping("/user/reset-password")
+    public Result<Void> resetPassword(@Valid @RequestBody ResetPasswordDTO dto) {
+        authService.resetPassword(dto);
+        return Result.ok();
+    }
 }

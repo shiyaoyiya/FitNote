@@ -29,7 +29,6 @@ class AuthFlowTest {
         dto.setUsername(TEST_USER);
         dto.setPassword("user123");
         dto.setConfirmPassword("user123");
-        dto.setNickname("测" + TEST_USER);
 
         mvc.perform(post("/api/auth/user/register")
                 .contentType(MediaType.APPLICATION_JSON)

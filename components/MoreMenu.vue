@@ -20,11 +20,16 @@
         <view class="menu-item" @click="$emit('go-announce'); close()">
           <text class="menu-icon">📢</text>
           <text class="menu-text">系统公告</text>
-          <text class="menu-sub">最新动态</text>
+          <view v-if="announceUnread > 0" class="menu-dot"></view>
+          <text class="menu-sub" v-if="announceUnread > 0" style="color: var(--danger, #ff5a5d); font-weight: 600;">
+            {{ announceUnread }} 条新公告
+          </text>
+          <text class="menu-sub" v-else>最新动态</text>
         </view>
         <view class="menu-item" @click="$emit('go-notification'); close()">
           <text class="menu-icon">🔔</text>
           <text class="menu-text">我的通知</text>
+          <view v-if="unreadCount > 0" class="menu-dot"></view>
           <text class="menu-sub" v-if="unreadCount > 0" style="color: var(--danger, #ff5a5d); font-weight: 600;">
             {{ unreadCount }} 条未读
           </text>
@@ -106,6 +111,11 @@
       },
       /** 未读通知数（用于"我的通知"红点提示） */
       unreadCount: {
+        type: Number,
+        default: 0
+      },
+      /** 系统公告未读数（用于"系统公告"入口红点；发布新公告后 >0） */
+      announceUnread: {
         type: Number,
         default: 0
       },
@@ -322,12 +332,22 @@
   }
 
   .menu-item {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 12px;
     padding: 13px 4px;
     border-bottom: 1rpx solid rgba(255, 255, 255, 0.06);
     transition: background 0.12s;
+  }
+
+  /* 未读小红点：贴在对应入口行右侧（我的通知 / 系统公告） */
+  .menu-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--danger, #ff5a5d);
+    flex-shrink: 0;
   }
 
   .menu-item:active {

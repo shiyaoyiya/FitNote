@@ -21,15 +21,30 @@ public class UserNotificationController {
 
     private final NotificationService notificationService;
 
-    /** 当前用户的通知列表（分页；isRead=0 未读 / 1 已读 / null 全部） */
+    /** 当前用户的通知列表（分页；isRead=0 未读 / 1 已读 / 不传或 null 全部） */
     @GetMapping("/list")
     public Result<PageVO<NotificationVO>> list(
             @RequestParam(defaultValue = "1") Integer page,
             @RequestParam(defaultValue = "20") Integer size,
-            @RequestParam(required = false) Integer isRead
+            @RequestParam(required = false) String isRead
     ) {
         Long userId = SecurityUtils.getUserIdOrThrow();
-        return Result.ok(notificationService.myNotifications(userId, page, size, isRead));
+        return Result.ok(notificationService.myNotifications(userId, page, size, parseIsRead(isRead)));
+    }
+
+    /**
+     * 兼容前端把 null 拼成字符串 "null"（uni.request 对 null 的序列化不统一），
+     * 这类值一律当作"查全部"，不能让它抛 NumberFormatException。
+     */
+    private Integer parseIsRead(String raw) {
+        if (raw == null) return null;
+        String v = raw.trim();
+        if (v.isEmpty() || "null".equalsIgnoreCase(v) || "undefined".equalsIgnoreCase(v)) return null;
+        try {
+            return Integer.valueOf(v);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     /** 单条标记已读 */
@@ -48,12 +63,32 @@ public class UserNotificationController {
         return Result.ok();
     }
 
-    /** 当前用户未读数量 + 总未读数（供个人中心弹窗红点使用） */
+    /**
+     * 按类型批量已读：type=4 用于用户打开「系统公告」页后清掉公告类未读，
+     * 首页头像 / 我的通知红点随即消失。
+     */
+    @PutMapping("/read-type/{type}")
+    public Result<?> markReadByType(@PathVariable Integer type) {
+        Long userId = SecurityUtils.getUserIdOrThrow();
+        notificationService.markReadByType(userId, type);
+        return Result.ok();
+    }
+
+    /**
+     * 未读数量：
+     * unread            全部未读（首页头像小红点）
+     * announcementUnread 系统公告未读（「系统公告」入口红点）
+     * notificationUnread 非公告未读（「我的通知」入口红点/未读条数，公告不进通知列表）
+     */
     @GetMapping("/unread-count")
     public Result<Map<String, Long>> unreadCount() {
         Long userId = SecurityUtils.getUserIdOrThrow();
+        long total = notificationService.unreadCount(userId);
+        long announce = notificationService.unreadCountByType(userId, 4);
         Map<String, Long> m = new HashMap<>();
-        m.put("unread", notificationService.unreadCount(userId));
+        m.put("unread", total);
+        m.put("announcementUnread", announce);
+        m.put("notificationUnread", Math.max(0, total - announce));
         return Result.ok(m);
     }
 }

@@ -15,244 +15,238 @@
  *   GET /admin/feedback/page?userId=xxx  该用户的反馈分页
  *   PUT /admin/user/{id}/ban | /unban    封禁 / 解封
  *   GET /admin/backup/{id}/download      下载备份（blob，必须带 token）
+ *   GET /admin/backup/{id}/preview       备份详情预览（与备份列表共用 BackupPreviewDialog 组件）
  * ============================================================
  -->
 <template>
   <div class="page-wrap">
-    <!-- 顶部返回栏：标题带用户昵称，右侧为账号状态标签 + 封禁/解封操作按钮 -->
-    <el-page-header @back="$router.push('/user')" :content="'用户画像详情 · ' + (user?.nickname || user?.username || '#' + userId)" class="glass-page-header">
-      <template #extra>
-        <el-tag v-if="user?.status === 1" type="success" class="glass-tag">状态：正常</el-tag>
-        <el-tag v-else type="danger" class="glass-tag">状态：封禁</el-tag>
-        <el-button
-          v-if="user?.status === 1"
-          type="danger" size="small" style="margin-left:12px"
-          v-hasPerm="'user:status'"
-          :loading="loading.ban"
-          class="glass-btn-danger"
-          @click="handleBan"
-        >封禁用户</el-button>
-        <el-button
-          v-else
-          type="success" size="small" style="margin-left:12px"
-          v-hasPerm="'user:status'"
-          :loading="loading.ban"
-          class="glass-btn-success"
-          @click="handleUnban"
-        >解封用户</el-button>
-      </template>
-    </el-page-header>
-    <el-divider class="glass-divider" />
-
-    <!-- 基础资料 -->
-    <el-card shadow="never" v-loading="loading.profile" class="mb-16 glass-card glass-loading">
+    <!-- 用户档案头：头像 + 用户名 + 关键元信息 + 状态与封禁操作，合成一张卡，不再单独占一整行页头 -->
+    <el-card shadow="never" v-loading="loading.profile" class="profile-card">
       <div class="profile-header">
-        <el-avatar :size="76" :src="resolveAvatar(user?.avatarUrl)">{{ (user?.nickname || user?.username || '?').slice(0,1) }}</el-avatar>
+        <div class="avatar">
+          <img v-if="resolveAvatarUrl(user?.avatarUrl)" :src="resolveAvatarUrl(user?.avatarUrl)" alt="" />
+          <span v-else>{{ (user?.username || '?').slice(0, 1) }}</span>
+        </div>
+
         <div class="profile-info">
-          <h2 class="nickname-row">
-            {{ user?.nickname || user?.username || '用户 #' + userId }}
-            <el-tag v-if="user?.id" type="info" style="margin-left:10px" class="glass-tag">ID {{user.id}}</el-tag>
-          </h2>
-          <div class="meta-row">
-            <span class="meta-label">用户名</span>
-            <span>{{user?.username || '-'}}</span>
+          <div class="nickname-row">
+            <h2 class="nickname">{{ user?.username || '用户 #' + userId }}</h2>
+            <span class="dot" :class="user?.status === 1 ? 'ok' : 'no'">
+              <i></i>{{ user?.status === 1 ? '正常' : '已封禁' }}
+            </span>
+            <span class="uid">ID {{ user?.id || userId }}</span>
           </div>
-          <div class="meta-row">
-            <span class="meta-label">登录方式</span>
-            <el-tag v-if="user?.loginType === 1" type="primary" size="small" class="glass-tag">账号密码</el-tag>
-            <el-tag v-else-if="user?.loginType === 2" type="success" size="small" class="glass-tag">微信登录</el-tag>
-            <span v-else>-</span>
+
+          <div class="meta-line">
+            <span class="meta-item"><b>用户名</b>{{ user?.username || '-' }}</span>
+            <span class="meta-item"><b>邮箱</b>{{ user?.emailBound ? user?.emailMasked : '未绑定' }}</span>
+            <span class="meta-item"><b>登录方式</b>{{ loginTypeText(user?.loginType) }}</span>
+            <span class="meta-item"><b>注册</b>{{ formatTime(user?.registerTime) }}</span>
+            <span class="meta-item"><b>最后登录</b>{{ formatTime(user?.lastLoginTime) }}</span>
+            <span class="meta-item"><b>最后活跃</b>{{ formatTime(user?.lastActiveTime) }}</span>
           </div>
-          <div v-if="user?.openid" class="meta-row">
-            <span class="meta-label">OpenID</span>
-            <span style="font-family: monospace; font-size: 12px;">{{user.openid}}</span>
-          </div>
-          <div class="meta-row">
-            <span class="meta-label">注册</span>
-            <span>{{formatTime(user?.registerTime)}}</span>
-            <span class="meta-divider">·</span>
-            <span class="meta-label">最后登录</span>
-            <span>{{formatTime(user?.lastLoginTime)}}</span>
-            <span class="meta-divider">·</span>
-            <span class="meta-label">最后活跃</span>
-            <span>{{formatTime(user?.lastActiveTime)}}</span>
-          </div>
+
+          <div v-if="user?.openid" class="openid">OpenID {{ user.openid }}</div>
+        </div>
+
+        <div class="profile-actions">
+          <el-button
+            type="danger"
+            plain
+            v-hasPerm="'user:status'"
+            :loading="loading.ban"
+            @click="handleDelete"
+          >删除用户</el-button>
         </div>
       </div>
     </el-card>
 
-    <!-- 4 大核心指标 + 备份徽章 -->
-    <el-row :gutter="16" class="stat-row">
-      <el-col :span="6" v-for="c in coreStatCards" :key="c.key">
-        <el-card shadow="hover" class="stat-card-wrap glass-card">
-          <div class="stat-card">
-            <div class="stat-icon" :style="{ background: c.bg }">{{ c.icon }}</div>
-            <div class="stat-main">
-              <div class="stat-value">{{ c.formatted }}</div>
-              <div class="stat-label">{{ c.label }}</div>
-            </div>
-          </div>
-        </el-card>
-      </el-col>
-    </el-row>
+    <!-- 4 大核心指标：去掉彩色图标块，只留数字与标签，和 Dashboard 保持一致 -->
+    <div class="stat-grid">
+      <div v-for="c in coreStatCards" :key="c.key" class="stat-card">
+        <div class="stat-value">{{ c.formatted }}</div>
+        <div class="stat-label">{{ c.label }}</div>
+      </div>
+    </div>
 
     <!-- 2 张图 -->
-    <el-row :gutter="16">
-      <el-col :span="12">
-        <el-card shadow="never" v-loading="loading.stats" class="glass-card glass-loading">
-          <template #header>
-            <div class="card-title">📈 近 30 天累计容量趋势（kg）
-              <el-tag size="small" effect="plain" style="margin-left:8px" class="glass-tag">快照：用户上传备份当日累计值</el-tag>
+    <div class="chart-grid">
+      <el-card shadow="never" v-loading="loading.stats" class="chart-card">
+        <template #header>
+          <div class="card-title">
+            近 30 天累计容量趋势（kg）
+            <span class="card-sub">按备份内逐日训练量累加，起点为 30 天前的累计值</span>
+          </div>
+        </template>
+        <div ref="lineRef" class="chart-box"></div>
+      </el-card>
+      <el-card shadow="never" v-loading="loading.stats" class="chart-card">
+        <template #header>
+          <div class="card-title">
+            部位容量分布
+            <span class="card-sub">最新备份解析，关键字匹配胸/背/腿/肩/臂/核心</span>
+          </div>
+        </template>
+        <div ref="pieRef" class="chart-box"></div>
+      </el-card>
+    </div>
+
+    <!-- 3 个分页列表：分段切换 + 两行式列表行 -->
+    <el-card shadow="never" class="list-card">
+      <div class="tabs-bar">
+        <div class="seg">
+          <button
+            v-for="t in tabOptions"
+            :key="t.name"
+            type="button"
+            class="seg-btn"
+            :class="{ on: activeTab === t.name }"
+            @click="switchTab(t.name)"
+          >{{ t.label }}</button>
+        </div>
+      </div>
+
+      <!-- 备份历史 -->
+      <div v-if="activeTab === 'backup'" v-loading="loading.backup" class="list-body">
+        <div v-if="!backupList.length && !loading.backup" class="empty">暂无备份记录</div>
+        <div
+          v-for="row in backupList"
+          :key="row.id"
+          class="row clickable"
+          @click="openBackupPreview(row)"
+        >
+          <div class="who-text">
+            <div class="t1">{{ row.fileName || '—' }}</div>
+            <div class="t2">
+              #{{ row.id }} · {{ row.totalDays ?? 0 }} 天 · {{ row.totalTemplates ?? 0 }} 模板 ·
+              {{ row.totalActions ?? 0 }} 动作
             </div>
-          </template>
-          <div ref="lineRef" class="chart-box"></div>
-        </el-card>
-      </el-col>
-      <el-col :span="12">
-        <el-card shadow="never" v-loading="loading.stats" class="glass-card glass-loading">
-          <template #header>
-            <div class="card-title">🥧 部位容量分布（最新备份解析）
-              <el-tag size="small" effect="plain" style="margin-left:8px" class="glass-tag">关键字匹配：胸/背/腿/肩/臂/核心</el-tag>
+          </div>
+          <div class="meta">{{ row.backupType === 1 ? '本地' : (row.backupType === 2 ? '云端' : '—') }}</div>
+          <div class="right num meta">{{ Number(row.totalVolumeKg || 0).toLocaleString() }} kg</div>
+          <div class="meta num">{{ formatTime(row.createTime) }}</div>
+          <div class="right ops" @click.stop>
+            <button class="link-btn" type="button" @click="openBackupPreview(row)">预览</button>
+            <button class="link-btn" type="button" @click="handleDownloadBackup(row)">下载 JSON</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 分享模板 -->
+      <div v-if="activeTab === 'share'" v-loading="loading.share" class="list-body">
+        <div v-if="!shareList.length && !loading.share" class="empty">暂无分享模板</div>
+        <div v-for="row in shareList" :key="row.id" class="row">
+          <div class="who">
+            <div class="cover" :style="{ background: row.coverColor || '#379bff' }"></div>
+            <div class="who-text">
+              <div class="t1">{{ row.name || '—' }}</div>
+              <div class="t2">
+                #{{ row.id }} · {{ row.actionCount ?? 0 }} 动作 · {{ row.totalSets ?? 0 }} 组 ·
+                浏览 {{ row.viewCount ?? 0 }} · 收藏 {{ row.collectCount ?? 0 }} · 下载 {{ row.downloadCount ?? 0 }}
+              </div>
             </div>
-          </template>
-          <div ref="pieRef" class="chart-box"></div>
-        </el-card>
-      </el-col>
-    </el-row>
+          </div>
+          <div>
+            <span class="dot" :class="shareStatusClass(row.status)">
+              <i></i>{{ shareStatusText(row.status) }}
+            </span>
+          </div>
+          <div class="meta num">{{ formatTime(row.createTime) }}</div>
+          <div class="meta ellipsis">{{ row.rejectReason || '—' }}</div>
+          <div></div>
+        </div>
+      </div>
 
-    <!-- 3 Tab 分页列表 -->
-    <el-card shadow="never" style="margin-top:16px" class="glass-card">
-      <el-tabs v-model="activeTab" type="card" @tab-change="handleTabChange" class="glass-tabs">
-        <!-- 备份历史 -->
-        <el-tab-pane label="备份历史" name="backup">
-          <el-table :data="backupList" v-loading="loading.backup" border stripe class="glass-table" scrollbar-always-on>
-            <el-table-column prop="id" label="ID" width="70" />
-            <el-table-column prop="fileName" label="文件名" min-width="220" show-overflow-tooltip />
-            <el-table-column label="备份时间" width="160">
-              <template #default="{row}">{{ formatTime(row.createTime) }}</template>
-            </el-table-column>
-            <el-table-column prop="totalDays" label="天数" width="80" align="right" />
-            <el-table-column label="容量(kg)" width="120" align="right">
-              <template #default="{row}">{{ Number(row.totalVolumeKg || 0).toLocaleString() }}</template>
-            </el-table-column>
-            <el-table-column prop="totalTemplates" label="模板" width="80" align="right" />
-            <el-table-column prop="totalActions" label="动作" width="80" align="right" />
-            <el-table-column label="类型" width="80">
-              <template #default="{row}">{{ row.backupType === 1 ? '本地' : (row.backupType === 2 ? '云端' : '-') }}</template>
-            </el-table-column>
-            <el-table-column label="操作" width="110" fixed="right" align="center">
-              <template #default="{row}">
-                <el-button type="primary" size="small" link @click="handleDownloadBackup(row)">下载 JSON</el-button>
-              </template>
-            </el-table-column>
-          </el-table>
-          <PagerWrap>
-            <el-pagination
-              v-model:current-page="backupQuery.page"
-              v-model:page-size="backupQuery.size"
-              :total="backupTotal"
-              :page-sizes="[5, 10, 20, 50]"
-              layout="total, sizes, prev, pager, next"
-              background
-              class="glass-pagination"
-              @size-change="fetchBackups"
-              @current-change="fetchBackups"
-            />
-          </PagerWrap>
-        </el-tab-pane>
+      <!-- 反馈历史 -->
+      <div v-if="activeTab === 'feedback'" v-loading="loading.feedback" class="list-body">
+        <div v-if="!feedbackList.length && !loading.feedback" class="empty">暂无反馈记录</div>
+        <div v-for="row in feedbackList" :key="row.id" class="row">
+          <div class="who-text">
+            <div class="t1">{{ row.title || '—' }}</div>
+            <div class="t2">#{{ row.id }} · {{ fbCategoryText(row.category) }}</div>
+          </div>
+          <div>
+            <span class="dot" :class="fbStatusClass(row.status)">
+              <i></i>{{ fbStatusText(row.status) }}
+            </span>
+          </div>
+          <div class="meta num">{{ formatTime(row.createTime) }}</div>
+          <div></div>
+          <div></div>
+        </div>
+      </div>
 
-        <!-- 分享模板 -->
-        <el-tab-pane label="分享模板" name="share">
-          <el-table :data="shareList" v-loading="loading.share" border stripe class="glass-table" scrollbar-always-on>
-            <el-table-column prop="id" label="ID" width="70" />
-            <el-table-column label="封面" width="80" align="center">
-              <template #default="{row}">
-                <div class="tpl-cover-mini" :style="{ background: row.coverColor || '#379bff' }">📋</div>
-              </template>
-            </el-table-column>
-            <el-table-column prop="name" label="模板名" min-width="200" show-overflow-tooltip />
-            <el-table-column label="状态" width="90" align="center">
-              <template #default="{row}"><el-tag size="small" :type="shareStatusTag(row.status)" class="glass-tag">{{shareStatusText(row.status)}}</el-tag></template>
-            </el-table-column>
-            <el-table-column prop="actionCount" label="动作" width="70" align="right" />
-            <el-table-column prop="totalSets" label="组数" width="70" align="right" />
-            <el-table-column prop="viewCount" label="浏览" width="70" align="right" />
-            <el-table-column prop="collectCount" label="收藏" width="70" align="right" />
-            <el-table-column prop="downloadCount" label="下载" width="70" align="right" />
-            <el-table-column label="创建时间" width="160">
-              <template #default="{row}">{{ formatTime(row.createTime) }}</template>
-            </el-table-column>
-            <el-table-column prop="rejectReason" label="拒绝原因" min-width="180" show-overflow-tooltip />
-          </el-table>
-          <PagerWrap>
-            <el-pagination
-              v-model:current-page="shareQuery.page"
-              v-model:page-size="shareQuery.size"
-              :total="shareTotal"
-              :page-sizes="[5, 10, 20]"
-              layout="total, sizes, prev, pager, next"
-              background
-              class="glass-pagination"
-              @size-change="fetchShare"
-              @current-change="fetchShare"
-            />
-          </PagerWrap>
-        </el-tab-pane>
-
-        <!-- 反馈历史 -->
-        <el-tab-pane label="反馈历史" name="feedback">
-          <el-table :data="feedbackList" v-loading="loading.feedback" border stripe class="glass-table" scrollbar-always-on>
-            <el-table-column prop="id" label="ID" width="70" />
-            <el-table-column prop="title" label="标题" min-width="220" show-overflow-tooltip />
-            <el-table-column label="分类" width="90" align="center">
-              <template #default="{row}">{{ fbCategoryText(row.category) }}</template>
-            </el-table-column>
-            <el-table-column label="状态" width="90" align="center">
-              <template #default="{row}"><el-tag size="small" :type="fbStatusTag(row.status)" class="glass-tag">{{ fbStatusText(row.status) }}</el-tag></template>
-            </el-table-column>
-            <el-table-column label="提交时间" width="160">
-              <template #default="{row}">{{ formatTime(row.createTime) }}</template>
-            </el-table-column>
-          </el-table>
-          <PagerWrap>
-            <el-pagination
-              v-model:current-page="feedbackQuery.page"
-              v-model:page-size="feedbackQuery.size"
-              :total="feedbackTotal"
-              :page-sizes="[5, 10, 20]"
-              layout="total, sizes, prev, pager, next"
-              background
-              class="glass-pagination"
-              @size-change="fetchFeedback"
-              @current-change="fetchFeedback"
-            />
-          </PagerWrap>
-        </el-tab-pane>
-      </el-tabs>
+      <!-- 分页：三个列表共用一个分页器，按当前分段切换数据源 -->
+      <div class="pager">
+        <el-pagination
+          v-if="activeTab === 'backup'"
+          v-model:current-page="backupQuery.page"
+          v-model:page-size="backupQuery.size"
+          :total="backupTotal"
+          :page-sizes="[5, 10, 20, 50]"
+          layout="total, sizes, prev, pager, next"
+          @size-change="fetchBackups"
+          @current-change="fetchBackups"
+        />
+        <el-pagination
+          v-else-if="activeTab === 'share'"
+          v-model:current-page="shareQuery.page"
+          v-model:page-size="shareQuery.size"
+          :total="shareTotal"
+          :page-sizes="[5, 10, 20]"
+          layout="total, sizes, prev, pager, next"
+          @size-change="fetchShare"
+          @current-change="fetchShare"
+        />
+        <el-pagination
+          v-else
+          v-model:current-page="feedbackQuery.page"
+          v-model:page-size="feedbackQuery.size"
+          :total="feedbackTotal"
+          :page-sizes="[5, 10, 20]"
+          layout="total, sizes, prev, pager, next"
+          @size-change="fetchFeedback"
+          @current-change="fetchFeedback"
+        />
+      </div>
     </el-card>
+
+    <!-- 备份详情预览弹窗（与「备份管理 → 备份列表」共用同一个组件） -->
+    <BackupPreviewDialog
+      v-model="previewVisible"
+      :backup-id="previewBackupId"
+      :file-name="previewFileName"
+    />
   </div>
 </template>
 
 <script setup>
 import { reactive, ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
-import { useRoute } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
-import * as echarts from 'echarts'
+import { useRoute, useRouter } from 'vue-router'
+import * as echarts from 'echarts/core'
+import { LineChart, PieChart } from 'echarts/charts'
+import { GridComponent, TooltipComponent, LegendComponent } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
+echarts.use([LineChart, PieChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer])
 import {
-  getUserDetail, getUserTrainingStats, getUserShareTemplates, banUser, unbanUser
+  getUserDetail, getUserTrainingStats, getUserShareTemplates, deleteUser
 } from '@/api/user'
 import { getBackupList, downloadBackup } from '@/api/backup'
 import { getFeedbackPage } from '@/api/feedback'
+import { resolveAvatarUrl } from '@/utils/avatar'
+import BackupPreviewDialog from '@/components/BackupPreviewDialog.vue'
 // 接口汇总（api/user.js、api/backup.js、api/feedback.js 封装，baseURL 由 utils/request 拼接）：
 //   GET  /admin/user/{id}                 用户基础资料
 //   GET  /admin/user/{id}/training-stats  训练统计（30天容量趋势 dailyTrend + 部位分布 bodyPartDist + 4 项总量）
 //   GET  /admin/user/{id}/share-templates 该用户分享的模板分页（含审核状态/拒绝原因）
 //   PUT  /admin/user/{id}/ban  | /unban   封禁 / 解封用户（切换 status 0/1）
 //   GET  /admin/backup/list?userId=xxx    该用户的备份分页
+//   GET  /admin/backup/{id}/preview       备份详情预览（弹窗组件内调用）
 //   GET  /admin/feedback/page?userId=xxx  该用户提交的反馈分页
 //   GET  /admin/backup/{id}/download      下载备份原始 JSON（blob 流）
 
 const route = useRoute()
+const router = useRouter()
 // 用户 id 来自路由 query（/user/detail?id=123），转数字避免 '001' 之类字符串干扰
 const userId = computed(() => Number(route.query.id) || 0)
 
@@ -268,26 +262,6 @@ const loading = reactive({
   ban: false,
 })
 
-/** 头像地址兜底拼接：外链/base64/静态资源直接用；/avatars 与 /api 同源时去掉 base 里的 /api 段再拼 */
-function resolveAvatar(url) {
-  if (!url) return ''
-  // 完整外链 / 协议相对 / base64 直接使用
-  if (/^(https?:)?\/\//.test(url) || url.startsWith('data:')) return url
-  // 前端静态资源直接使用
-  if (url.startsWith('@/static') || url.startsWith('/static')) return url
-  const base = import.meta.env.VITE_API_BASE || '/api'
-  // /avatars 走后端静态映射：与 /api 同源时直接用相对路径（dev 由 vite 代理），
-  // 若 VITE_API_BASE 配了完整后端地址，则从其中取出源拼接
-  if (url.startsWith('/avatars')) {
-    if (/^https?:\/\//.test(base)) {
-      return base.replace(/\/+$/, '').replace(/\/api\/?$/, '') + url
-    }
-    return url
-  }
-  if (url.startsWith('/')) return base + url
-  return base + '/' + url
-}
-
 /** 拉取用户基础资料：GET /admin/user/{id} */
 async function loadProfile() {
   if (!userId.value) return
@@ -299,31 +273,21 @@ async function loadProfile() {
   }
 }
 
-/** 封禁用户：PUT /admin/user/{id}/ban；成功后本地把 status 改为 0（封禁），避免再请求一次列表 */
-async function handleBan() {
+/** 删除用户：DELETE /admin/user/{id}（后端逻辑删除）；成功后回到用户列表 */
+async function handleDelete() {
+  const name = user.value?.username || userId.value
   try {
-    await ElMessageBox.confirm(`确定封禁用户「${user.value?.nickname || user.value?.username || userId.value}」吗？`, '提示', { type: 'warning' })
+    await ElMessageBox.confirm(
+      `确定删除用户「${name}」吗？该账号将无法再登录，其备份与模板数据仍会保留在数据库中。`,
+      '删除用户',
+      { type: 'error', confirmButtonText: '确认删除', cancelButtonText: '取消' }
+    )
     loading.ban = true
-    await banUser(userId.value)
-    ElMessage.success('已封禁')
-    user.value.status = 0
+    await deleteUser(userId.value)
+    ElMessage.success('已删除')
+    router.push('/user')
   } catch (e) {
     // 取消确认框则静默返回
-    if (e === 'cancel' || e?.toString?.().includes('cancel')) return
-  } finally {
-    loading.ban = false
-  }
-}
-
-/** 解封用户：PUT /admin/user/{id}/unban；成功后本地把 status 改为 1（正常） */
-async function handleUnban() {
-  try {
-    await ElMessageBox.confirm(`确定解封用户「${user.value?.nickname || user.value?.username || userId.value}」吗？`, '提示', { type: 'warning' })
-    loading.ban = true
-    await unbanUser(userId.value)
-    ElMessage.success('已解封')
-    user.value.status = 1
-  } catch (e) {
     if (e === 'cancel' || e?.toString?.().includes('cancel')) return
   } finally {
     loading.ban = false
@@ -340,29 +304,56 @@ const stats = ref({
   totalTrainDays: 0, totalVolumeKg: 0, totalTemplates: 0, totalActions: 0,
 })
 
-/** 顶部 4 个指标卡的数据源：把 stats 数值格式化成展示文案 + 配图标/渐变色 */
+/** 顶部 4 个指标卡的数据源：把 stats 数值格式化成展示文案（去掉彩色图标块，只留数字与标签） */
 const coreStatCards = computed(() => [
   {
     key: 'days', label: '累计训练天数',
-    formatted: (stats.value.totalTrainDays || 0).toLocaleString() + ' 天',
-    icon: '🏋️', bg: 'linear-gradient(135deg,#379bff,#2d82d6)',
+    formatted: (stats.value.totalTrainDays || 0).toLocaleString() + ' 天'
   },
   {
     key: 'vol', label: '总训练容量',
-    formatted: Number(stats.value.totalVolumeKg || 0).toLocaleString() + ' kg',
-    icon: '⚖️', bg: 'linear-gradient(135deg,#67c23a,#529b2e)',
+    formatted: Number(stats.value.totalVolumeKg || 0).toLocaleString() + ' kg'
   },
   {
     key: 'tpl', label: '模板总数',
-    formatted: (stats.value.totalTemplates || 0).toLocaleString() + ' 个',
-    icon: '📋', bg: 'linear-gradient(135deg,#e6a23c,#c08827)',
+    formatted: (stats.value.totalTemplates || 0).toLocaleString() + ' 个'
   },
   {
     key: 'act', label: '动作总数',
-    formatted: (stats.value.totalActions || 0).toLocaleString() + ' 个' + (stats.value.backupCount ? ` · ${stats.value.backupCount}份备份` : ''),
-    icon: '🎯', bg: 'linear-gradient(135deg,#a076ff,#7d54e6)',
-  },
+    formatted: (stats.value.totalActions || 0).toLocaleString() + ' 个'
+  }
 ])
+
+/** 登录方式文案：1 用户名密码 / 2 微信登录 */
+function loginTypeText(t) {
+  if (t === 1) return '用户名密码'
+  if (t === 2) return '微信登录'
+  return '-'
+}
+
+/** 分享模板审核状态圆点配色 */
+function shareStatusClass(s) {
+  if (s === 0) return 'busy'
+  if (s === 1) return 'ok'
+  if (s === 2) return 'no'
+  return ''
+}
+
+/** 反馈处理状态圆点配色 */
+function fbStatusClass(s) {
+  if (s === 1) return 'busy'
+  if (s === 2) return 'ok'
+  if (s === 3) return 'no'
+  return ''
+}
+
+/** 图表配色跟随深浅主题：读 html.dark 判断 */
+function chartTheme() {
+  const dark = document.documentElement.classList.contains('dark')
+  return dark
+    ? { axis: '#8A94A6', split: 'rgba(255,255,255,0.06)', text: '#C9D2E0', border: '#0E1420' }
+    : { axis: '#8A94A6', split: 'rgba(16,24,40,0.06)', text: '#475467', border: '#FFFFFF' }
+}
 
 /** 拉取训练统计：GET /admin/user/{id}/training-stats；拉到后等 DOM 更新再渲染两张 ECharts */
 async function loadStats() {
@@ -414,11 +405,13 @@ function renderLineChart() {
     smooth: true,
     symbol: 'circle',
     symbolSize: 5,
-    lineStyle: { color: '#379bff', width: 2 },
-    itemStyle: { color: '#379bff' },
+    lineStyle: { color: '#2F6BFF', width: 2 },
+    itemStyle: { color: '#2F6BFF' },
     areaStyle: { color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
-      colorStops: [{ offset: 0, color: 'rgba(55,155,255,0.25)' }, { offset: 1, color: 'rgba(55,155,255,0.02)' }] } },
+      colorStops: [{ offset: 0, color: 'rgba(47,107,255,0.20)' }, { offset: 1, color: 'rgba(47,107,255,0.01)' }] } },
   }].filter(Boolean)
+
+  const t = chartTheme()
 
   lineChart.setOption({
     tooltip: {
@@ -435,11 +428,11 @@ function renderLineChart() {
     },
     grid: { left: 60, right: 20, top: 24, bottom: 50 },
     xAxis: { type: 'category', boundaryGap: false, data: xData,
-      axisLabel: { rotate: 40, fontSize: 11, color: '#6b7a94' },
-      axisLine: { lineStyle: { color: 'rgba(255,255,255,0.1)' } } },
-    yAxis: { type: 'value', name: 'kg', nameTextStyle: { color: '#6b7a94', fontSize: 11 },
-      axisLabel: { color: '#6b7a94', formatter: v => Number(v).toLocaleString() },
-      splitLine: { lineStyle: { color: 'rgba(255,255,255,0.06)' } } },
+      axisLabel: { rotate: 40, fontSize: 11, color: t.axis },
+      axisLine: { lineStyle: { color: t.split } } },
+    yAxis: { type: 'value', name: 'kg', nameTextStyle: { color: t.axis, fontSize: 11 },
+      axisLabel: { color: t.axis, formatter: v => Number(v).toLocaleString() },
+      splitLine: { lineStyle: { color: t.split } } },
     series,
   })
 }
@@ -458,18 +451,20 @@ function renderPieChart() {
     value: Number(d.valueKg) || 0,
   })).filter(item => item.value >= 0)
 
+  const t = chartTheme()
+
   const series = [{
     type: 'pie',
-    radius: ['40%', '68%'],
+    radius: ['52%', '74%'],
     center: ['50%', '46%'],
     avoidLabelOverlap: true,
-    itemStyle: { borderRadius: 6, borderColor: 'rgba(20,28,48,0.8)', borderWidth: 2 },
-    label: { show: true, formatter: '{b}\n{d}%', fontSize: 12, color: '#a8b5cc' },
+    itemStyle: { borderRadius: 6, borderColor: t.border, borderWidth: 2 },
+    label: { show: true, formatter: '{b}\n{d}%', fontSize: 12, color: t.text },
     data: data.length ? data : [{ name: '暂无数据', value: 0 }],
   }].filter(Boolean)
 
   pieChart.setOption({
-    color: ['#379bff','#67c23a','#e6a23c','#f56c6c','#909399','#a076ff','#13c2c2'],
+    color: ['#2F6BFF', '#12B76A', '#F79009', '#F04438', '#8A94A6', '#7A5AF8', '#0BA5EC'],
     tooltip: {
       trigger: 'item',
       // ★ 稳定字段：只取 name / value / percent
@@ -496,6 +491,11 @@ const backupList = ref([])
 const backupTotal = ref(0)
 const backupQuery = reactive({ page: 1, size: 5, userId: 0 })
 
+// 备份详情预览弹窗（与备份列表共用的组件）
+const previewVisible = ref(false)
+const previewBackupId = ref(null)
+const previewFileName = ref('')
+
 /** 拉取该用户的备份分页：GET /admin/backup/list?userId=当前用户 */
 async function fetchBackups() {
   if (!userId.value) return
@@ -521,6 +521,17 @@ async function handleDownloadBackup(row) {
   } catch (e) {
     // 错误已在 request 拦截器中提示
   }
+}
+
+/**
+ * 打开备份详情预览：复用「备份列表」的同一个弹窗组件，
+ * 点行或点「预览」都走这里；弹窗自己按 id 拉取并重置内部状态。
+ */
+function openBackupPreview(row) {
+  if (!row?.id) return
+  previewBackupId.value = row.id
+  previewFileName.value = row.fileName || ''
+  previewVisible.value = true
 }
 
 /** 下载 blob 文件 */
@@ -614,7 +625,20 @@ function fbStatusTag(s) {
 }
 
 // =================== 辅助 ===================
-const activeTab = ref('backup')   // 默认落在"备份历史"Tab
+const activeTab = ref('backup')   // 默认落在"备份历史"分段
+
+/** 三个分页列表的分段选项 */
+const tabOptions = [
+  { label: '备份历史', name: 'backup' },
+  { label: '分享模板', name: 'share' },
+  { label: '反馈历史', name: 'feedback' }
+]
+
+/** 点击分段切换：更新 activeTab 后复用原来的懒加载逻辑 */
+function switchTab(name) {
+  activeTab.value = name
+  handleTabChange(name)
+}
 /** Tab 切换懒加载：切到某个 Tab 且该列表为空时才首次拉取，避免一进页面并发三个分页请求 */
 function handleTabChange(name) {
   if (name === 'backup' && !backupList.value.length) fetchBackups()
@@ -645,14 +669,19 @@ const PagerWrap = {
 import { h } from 'vue'
 
 // =================== 生命周期 ===================
-/** 页面挂载：校验 id 后并行拉基础资料 + 训练统计，再拉备份Tab；注册窗口 resize */
+/** 页面挂载：所有首屏接口一次性并行拉取（原先是串行瀑布流，首屏耗时是各接口之和）；注册窗口 resize */
 onMounted(async () => {
   if (!userId.value) {
     ElMessage.warning('缺少用户 id 参数')
     return
   }
-  await Promise.all([loadProfile(), loadStats()])
-  await fetchBackups()
+  await Promise.all([
+    loadProfile(),
+    loadStats(),
+    fetchBackups(),
+    fetchShare(),
+    fetchFeedback()
+  ])
   window.addEventListener('resize', handleResize)
 })
 
@@ -677,49 +706,240 @@ watch(() => route.query.id, async () => {
 </script>
 
 <style scoped>
-.page-wrap { padding: 16px; }
-.mb-16 { margin-bottom: 16px; }
-.card-title { font-size: 15px; font-weight: 600; color: var(--glass-text); }
+/* ---------- 用户档案头 ---------- */
+.profile-card :deep(.el-card__body) { padding: 20px 24px; }
 
-.profile-header { display: flex; gap: 24px; align-items: flex-start; padding: 8px; }
+.profile-header {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.avatar {
+  width: 64px;
+  height: 64px;
+  flex: none;
+  border-radius: 16px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+  font-size: 22px;
+  font-weight: 650;
+  overflow: hidden;
+}
+
+.avatar img { width: 100%; height: 100%; object-fit: cover; }
+
 .profile-info { flex: 1; min-width: 0; }
+
 .nickname-row {
-  font-size: 22px; font-weight: 700; color: var(--glass-text);
-  margin: 0 0 12px 0; display: flex; align-items: center;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
 }
-.meta-row { color: var(--glass-text-secondary); margin: 6px 0; font-size: 14px; }
-.meta-label { color: var(--glass-text-muted); margin-right: 6px; }
-.meta-divider { margin: 0 10px; color: var(--glass-border-light); }
 
-/* 核心指标卡 */
-.stat-row { margin: 16px 0; }
-.stat-card-wrap { }
+.nickname {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.uid {
+  font-size: 12px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.meta-line {
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.meta-item b {
+  font-weight: 400;
+  color: var(--text-3);
+  margin-right: 6px;
+}
+
+.openid {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-3);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.profile-actions { flex: none; }
+
+.dot { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--text-2); }
+.dot i { width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); flex: none; }
+.dot.ok i { background: var(--ok); }
+.dot.no i { background: var(--danger); }
+.dot.busy i { background: var(--accent); }
+
+/* ---------- 指标卡：无图标，只留数字 ---------- */
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 16px;
+}
+
 .stat-card {
-  display: flex; gap: 14px; align-items: center;
-  padding: 6px 4px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 16px 18px;
 }
-.stat-icon {
-  width: 52px; height: 52px; border-radius: 14px;
-  color: #fff; font-size: 22px;
-  display: flex; align-items: center; justify-content: center;
-  flex-shrink: 0;
-  box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+
+.stat-value {
+  font-size: 24px;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
 }
-.stat-main { flex: 1; min-width: 0; }
-.stat-value { font-size: 24px; font-weight: 700; color: var(--glass-text); line-height: 1.2; }
-.stat-label { font-size: 12px; color: var(--glass-text-muted); margin-top: 4px; }
 
-.chart-box { height: 360px; width: 100%; }
+.stat-label {
+  font-size: 12.5px;
+  color: var(--text-3);
+  margin-top: 6px;
+}
 
-.pager-right {
-  margin-top: 16px;
+/* ---------- 图表 ---------- */
+.chart-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+.chart-card :deep(.el-card__header) { padding: 14px 18px; }
+.chart-card :deep(.el-card__body) { padding: 8px 12px 12px; }
+
+.card-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.card-sub { font-size: 12px; font-weight: 400; color: var(--text-3); }
+
+.chart-box { height: 320px; width: 100%; }
+
+/* ---------- 三个分页列表 ---------- */
+.list-card { overflow: hidden; }
+.list-card :deep(.el-card__body) { padding: 0; }
+
+.tabs-bar { padding: 14px 18px 10px; }
+
+.seg {
+  display: inline-flex;
+  padding: 2px;
+  background: rgba(16, 24, 40, .05);
+  border-radius: var(--radius-sm);
+}
+
+.seg-btn {
+  height: 30px;
+  padding: 0 14px;
+  border: none;
+  background: transparent;
+  border-radius: 4px;
+  color: var(--text-2);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background .15s, color .15s;
+}
+
+.seg-btn:hover { color: var(--text); }
+
+.seg-btn.on {
+  background: var(--surface-solid);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .08);
+}
+
+.list-body { min-height: 120px; }
+
+.row {
+  display: grid;
+  grid-template-columns: minmax(240px, 2.4fr) 120px 140px 170px 160px;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 18px;
+  border-top: 1px solid rgba(16, 24, 40, .05);
+}
+
+.row:hover { background: var(--accent-soft); }
+.row.clickable { cursor: pointer; }
+
+/* 备份行右侧两个操作按钮：预览 + 下载 */
+.ops {
   display: flex;
   justify-content: flex-end;
+  gap: 12px;
 }
 
-.tpl-cover-mini {
-  width: 40px; height: 40px; border-radius: 8px;
-  display: inline-flex; align-items: center; justify-content: center;
-  color: #fff; font-size: 18px;
+.who { display: flex; align-items: center; gap: 12px; min-width: 0; }
+
+.cover { width: 34px; height: 34px; flex: none; border-radius: 8px; }
+
+.who-text { min-width: 0; }
+.t1, .t2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.t1 { font-weight: 600; color: var(--text); }
+.t2 { font-size: 12.5px; color: var(--text-3); }
+
+.meta {
+  font-size: 13px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.num { font-variant-numeric: tabular-nums; }
+.right { text-align: right; }
+
+.link-btn {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 13px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.link-btn:hover { text-decoration: underline; }
+
+.empty {
+  padding: 48px 0;
+  text-align: center;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.pager {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  padding: 12px 18px;
+  border-top: 1px solid var(--line-solid);
+}
+
+@media (max-width: 1100px) {
+  .stat-grid { grid-template-columns: repeat(2, 1fr); }
+  .chart-grid { grid-template-columns: 1fr; }
+  .row { grid-template-columns: minmax(200px, 2fr) 110px 150px 130px; }
+  .row > :nth-child(2) { display: none; }
 }
 </style>

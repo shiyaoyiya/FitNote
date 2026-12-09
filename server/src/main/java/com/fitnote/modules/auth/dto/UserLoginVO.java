@@ -5,5 +5,5 @@ import java.util.Map;
 public class UserLoginVO {
     private String token;
     private Long expiresIn;
-    private Map<String, Object> user; // {id, username, nickname, avatarUrl, totalTrainDays, totalVolumeKg}
+    private Map<String, Object> user; // {id, username, emailMasked, emailBound, avatarUrl, totalTrainDays, totalVolumeKg}
 }

@@ -12,7 +12,7 @@
  *   token/admin/menus/permsSetArr 通过 pinia-plugin-persistedstate 持久化到 localStorage；
  *   成功后 permissionStore.generateRoutes(menus) 调 router.addRoute 把后端菜单动态注册进路由表；
  *   本页不直接写 token，全部交给 userStore 处理。
- * 备注：本页右下角展示默认测试账号(admin/admin123、auditor/auditor123)，方便答辩演示。
+ * 备注：云端部署后 admin/auditor 两个旧演示账号已停用，本页不再提示默认测试账号。
  * ============================================================
  -->
 <template>
@@ -25,7 +25,7 @@
       <!-- 头部 Logo + 标题 -->
       <div class="login-header">
         <div class="logo-icon">
-          <el-icon :size="36"><User /></el-icon>
+          <img src="/logo.png" alt="FitNote" class="logo-img" />
         </div>
         <h2 class="login-title">FitNote 管理后台</h2>
         <p class="login-subtitle">健身笔记 · 云端管理系统</p>
@@ -39,7 +39,7 @@
             v-model="form.username"
             :fetch-suggestions="queryAccounts"
             :prefix-icon="User"
-            placeholder="admin / auditor"
+            placeholder="请输入用户名"
             class="login-autocomplete"
             value-key="username"
             :trigger-on-focus="true"
@@ -58,7 +58,7 @@
           </el-autocomplete>
         </el-form-item>
         <el-form-item label="密码" prop="password">
-          <el-input show-password v-model="form.password" placeholder="admin123 / auditor123" :prefix-icon="Lock" class="glass-input" />
+          <el-input show-password v-model="form.password" placeholder="请输入密码" :prefix-icon="Lock" class="glass-input" />
         </el-form-item>
         <el-form-item>
           <el-button type="primary" style="width:100%" :loading="loading" @click="submit" class="glass-btn-primary login-btn">
@@ -66,24 +66,6 @@
           </el-button>
         </el-form-item>
       </el-form>
-
-      <!-- 答辩演示用：直接列出两个默认测试账号 -->
-      <el-divider class="glass-divider tips-divider">
-        <span>默认测试账号</span>
-      </el-divider>
-
-      <ul class="account-tips">
-        <li>
-          <span class="tip-role">超级管理员</span>
-          <span class="tip-account">admin / admin123</span>
-          <el-tag size="small" class="glass-tag" type="danger">全部菜单</el-tag>
-        </li>
-        <li>
-          <span class="tip-role">审核员</span>
-          <span class="tip-account">auditor / auditor123</span>
-          <el-tag size="small" class="glass-tag" type="warning">模板审核 + 反馈</el-tag>
-        </li>
-      </ul>
     </div>
   </div>
 </template>
@@ -93,17 +75,13 @@ import { reactive, ref, onMounted, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 // userStore 里封装了 login/logout：写 token、拉菜单、动态 addRoute、跳首页
 import { useUserStore } from '@/store/modules/user'
-import { ElMessage } from 'element-plus'
 import { User, Lock, UserFilled } from '@element-plus/icons-vue'
 
 // localStorage key：缓存登录过的账号，下次打开自动填充
 const SAVED_ACCOUNTS_KEY = 'fitnote_saved_accounts'
 
-// 首次访问时的兜底账号（避免 localStorage 为空时下拉什么都没有）
-const DEFAULT_ACCOUNTS = [
-  { username: 'admin', password: 'admin123', nickname: '超级管理员' },
-  { username: 'auditor', password: 'auditor123', nickname: '审核员' }
-]
+// 首次访问时下拉为空，不再内置默认演示账号（云端原 admin/auditor 已停用）
+const DEFAULT_ACCOUNTS = []
 
 const userStore = useUserStore()
 const route = useRoute()      // 读 query.redirect：被路由守卫踢回登录前想去的页面
@@ -117,13 +95,25 @@ const fRef = ref(null)
 const loading = ref(false)
 const savedAccounts = ref([])   // autocomplete 下拉数据源
 
-/** 从 localStorage 读历史账号；解析失败或为空时回退到 DEFAULT_ACCOUNTS */
+// 云端已停用的旧演示账号：即便浏览器 localStorage 里还留着，也不再出现在下拉里
+const DISABLED_ACCOUNTS = ['admin', 'auditor']
+
+function isDisabledAccount(username) {
+  return DISABLED_ACCOUNTS.includes(String(username || '').trim().toLowerCase())
+}
+
+/** 从 localStorage 读历史账号；顺手清掉已停用的旧账号，解析失败则按空列表处理 */
 function loadSavedAccounts() {
   try {
     const raw = localStorage.getItem(SAVED_ACCOUNTS_KEY)
     if (raw) {
-      const parsed = JSON.parse(raw)
-      savedAccounts.value = parsed.length > 0 ? parsed : [...DEFAULT_ACCOUNTS]
+      const parsed = JSON.parse(raw) || []
+      const list = parsed.filter(a => a && !isDisabledAccount(a.username))
+      // 过滤后与原始条数不同，说明清掉了旧账号，同步回写避免下次又读出来
+      if (list.length !== parsed.length) {
+        localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(list))
+      }
+      savedAccounts.value = list.length > 0 ? list : [...DEFAULT_ACCOUNTS]
     } else {
       savedAccounts.value = [...DEFAULT_ACCOUNTS]
     }
@@ -138,7 +128,9 @@ function loadSavedAccounts() {
  *   - 最多保留 10 条，避免无限膨胀。
  */
 function saveAccount(username, password, nickname, role) {
-  const list = savedAccounts.value.filter(a => a.username !== username)
+  // 已停用的旧账号不写进本地缓存，避免它继续留在下拉里
+  if (isDisabledAccount(username)) return
+  const list = savedAccounts.value.filter(a => a && !isDisabledAccount(a.username) && a.username !== username)
   list.unshift({ username, password, nickname, role })
   if (list.length > 10) list.length = 10
   savedAccounts.value = list
@@ -156,7 +148,7 @@ function queryAccounts(queryString, cb) {
   cb(results)
 }
 
-/** 下拉选中某条历史账号：自动回填用户名 + 密码（方便答辩时一键登录） */
+/** 下拉选中某条历史账号：自动回填用户名 + 密码，省得手打 */
 function handleAccountSelect(item) {
   form.username = item.username
   form.password = item.password || ''
@@ -207,25 +199,23 @@ async function submit() {
   overflow: hidden;
 }
 
-/* 登录页专属背景层 */
+/* 登录页背景：用 public/login.jpg 离线烘焙的 login-light.jpg / login-dark.jpg
+   （模糊 + 与主题底色混合，运行时不做任何 filter，零开销）。
+   登录页是形象页、没有密集数据，所以照片占比给到 12%，比内页的 5% 更明显。 */
 .login-bg {
   position: fixed;
   inset: -20px;
-  background: url('/login.jpg') center center / cover no-repeat;
-  filter: blur(8px) saturate(130%);
+  background: url('/login-light.jpg') center center / cover no-repeat;
   z-index: 0;
   pointer-events: none;
 }
 
+html.dark .login-bg {
+  background-image: url('/login-dark.jpg');
+}
+
 .login-bg-overlay {
-  position: fixed;
-  inset: 0;
-  background: linear-gradient(135deg,
-    rgba(10, 14, 25, 0.55) 0%,
-    rgba(10, 14, 25, 0.35) 50%,
-    rgba(10, 14, 25, 0.7) 100%);
-  z-index: 0;
-  pointer-events: none;
+  display: none;
 }
 
 .login-card {
@@ -262,16 +252,18 @@ async function submit() {
   height: 64px;
   margin: 0 auto 16px;
   border-radius: 18px;
-  background: linear-gradient(135deg,
-    rgba(64, 158, 255, 0.9) 0%,
-    rgba(54, 119, 231, 0.9) 100%);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--glass-border);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #fff;
-  box-shadow:
-    0 8px 24px rgba(64, 158, 255, 0.4),
-    inset 0 1px 0 rgba(255, 255, 255, 0.3);
+}
+
+.logo-img {
+  display: block;
+  width: 54px;
+  height: 54px;
+  object-fit: contain;
 }
 
 .login-title {
@@ -318,53 +310,6 @@ async function submit() {
   height: 46px;
   font-size: 16px;
   letter-spacing: 4px;
-}
-
-.tips-divider {
-  margin: 16px 0 12px;
-}
-
-.tips-divider .el-divider__text {
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.account-tips {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-}
-
-.account-tips li {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  margin-bottom: 6px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  font-size: 12px;
-  color: var(--glass-text-secondary);
-  transition: background 0.15s, border-color 0.15s;
-}
-
-.account-tips li:hover {
-  background: rgba(91, 157, 255, 0.1);
-  border-color: rgba(91, 157, 255, 0.2);
-}
-
-.tip-role {
-  font-weight: 600;
-  color: var(--glass-text);
-  min-width: 72px;
-}
-
-.tip-account {
-  flex: 1;
-  font-family: 'SF Mono', 'Consolas', monospace;
-  font-size: 11px;
-  color: var(--glass-text-muted);
 }
 
 /* 小屏幕适配 */

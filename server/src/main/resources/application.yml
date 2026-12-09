@@ -1,6 +1,11 @@
 server:
   port: 8088
   address: 0.0.0.0
+  # 开启响应压缩：JSON 接口与静态资源体积通常可降到 1/5~1/10
+  compression:
+    enabled: true
+    mime-types: application/json,application/javascript,text/html,text/css,text/plain,application/xml,image/svg+xml
+    min-response-size: 1024
 
 spring:
   application:
@@ -24,19 +29,15 @@ spring:
       test-on-return: false
       pool-prepared-statements: true
       max-pool-prepared-statement-per-connection-size: 20
-      filters: stat,wall
+      # 只保留 stat（慢 SQL 观测）；关闭 wall 与逐请求 web-stat，降低每个请求的固定开销
+      filters: stat
       filter:
         stat:
           log-slow-sql: true
           slow-sql-millis: 2000
           merge-sql: true
-        wall:
-          config:
-            drop-table-allow: false
       web-stat-filter:
-        enabled: true
-        url-pattern: /*
-        exclusions: "*.js,*.gif,*.jpg,*.png,*.css,*.ico,/druid/*"
+        enabled: false
       stat-view-servlet:
         enabled: true
         url-pattern: /druid/*
@@ -60,7 +61,8 @@ mybatis-plus:
   type-aliases-package: com.fitnote.entity
   configuration:
     map-underscore-to-camel-case: true
-    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+    # 关闭每条 SQL 及参数的同步控制台打印（原先 StdOutImpl + mapper debug 会在每个请求上做同步 IO）
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
   global-config:
     db-config:
       id-type: auto
@@ -75,6 +77,23 @@ fitnote:
     refresh-grace-days: 7
   backup:
     base-dir: ./data/backups
+    # 备份文件体检定时任务（从列表查询中剥离出来的低频任务）
+    auto-scan: true
+    scan-batch-size: 500
+    scan-initial-delay-ms: 120000
+    scan-interval-ms: 1800000
+  cache:
+    # 备份 JSON 解析结果 / 派生结果缓存（本地 Caffeine，无需 Redis）
+    enabled: true
+    ttl-seconds: 600
+    backup-max-weight-mb: 256
+    derived-max-size: 64
+  stats:
+    # 关闭「首次打开首页自动全量重算所有用户统计」（该任务会逐个读盘解析备份文件，拖慢整个后台）
+    # 需要时由管理端调用 POST /api/dashboard/refresh-stats 手动触发
+    auto-refresh-on-first-dashboard: false
+    # 手动触发全量重算时，每个用户之间的休眠间隔（毫秒），避免打满磁盘 IO
+    refresh-interval-ms: 200
   avatar:
     base-dir: ./data/avatars
     url-prefix: /avatars
@@ -84,4 +103,4 @@ fitnote:
 
 logging:
   level:
-    com.fitnote.mapper: debug
+    com.fitnote.mapper: warn

@@ -3,9 +3,10 @@ CREATE TABLE IF NOT EXISTS sys_user (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   username VARCHAR(50) NOT NULL UNIQUE,
   password VARCHAR(255) NOT NULL,
-  nickname VARCHAR(50),
+  nickname VARCHAR(50) COMMENT '历史昵称字段，已废弃（统一使用用户名展示）',
   avatar_url VARCHAR(255),
   phone VARCHAR(20) UNIQUE,
+  email VARCHAR(120) COMMENT '绑定邮箱（忘记密码/修改用户名密码的身份校验）',
   gender TINYINT DEFAULT 0,
   birthday DATE,
   status TINYINT DEFAULT 1 COMMENT '1正常 0封禁',
@@ -20,7 +21,8 @@ CREATE TABLE IF NOT EXISTS sys_user (
   create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   INDEX idx_su_status(status),
-  UNIQUE KEY uk_su_openid(openid)
+  UNIQUE KEY uk_su_openid(openid),
+  UNIQUE KEY uk_su_email(email)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ------- 2 sys_admin -------

@@ -2,14 +2,13 @@
   <el-container class="layout-container glass-layout">
     <el-aside width="220px" class="layout-aside glass-sidebar">
       <div class="sidebar-logo">
-        FitNote Admin
+        <img src="/logo.png" alt="FitNote" class="sidebar-logo-img" />
+        <span>FitNote Admin</span>
       </div>
       <el-menu
         :default-active="$route.path"
         router
         background-color="transparent"
-        text-color="#bfcbd9"
-        active-text-color="#409EFF"
         unique-opened
       >
         <MenuTree :list="menuTree" />
@@ -22,6 +21,11 @@
           <el-breadcrumb-item :to="{ path: '/dashboard' }">首页</el-breadcrumb-item>
           <el-breadcrumb-item v-if="$route.meta.title">{{ $route.meta.title }}</el-breadcrumb-item>
         </el-breadcrumb>
+
+        <button class="theme-btn" type="button" @click="handleToggleTheme">
+          <el-icon><Sunny v-if="isDark" /><Moon v-else /></el-icon>
+          <span>{{ isDark ? '浅色' : '深色' }}</span>
+        </button>
 
         <div class="user-dropdown-wrapper" ref="dropdownWrapperRef">
           <span class="user-info" @click="dropdownVisible = !dropdownVisible">
@@ -111,12 +115,19 @@
 import { computed, ref, reactive, onMounted, onUnmounted } from 'vue'
 import { useUserStore } from '@/store/modules/user'
 import { useRouter } from 'vue-router'
-import { ElMessageBox, ElMessage } from 'element-plus'
-import { CaretBottom, SwitchButton, Switch, Check, Plus, User, Lock } from '@element-plus/icons-vue'
+// ElMessage / ElMessageBox 由 unplugin-auto-import + ElementPlusResolver 自动按需引入
+import { CaretBottom, SwitchButton, Switch, Check, Plus, User, Lock, Sunny, Moon } from '@element-plus/icons-vue'
 import MenuTree from './components/MenuTree.vue'
+import { getTheme, toggleTheme } from '@/utils/theme'
 
 const userStore = useUserStore()
 const router = useRouter()
+
+const isDark = ref(getTheme() === 'dark')
+
+function handleToggleTheme() {
+  isDark.value = toggleTheme() === 'dark'
+}
 
 const dropdownVisible = ref(false)
 const dropdownWrapperRef = ref(null)
@@ -170,10 +181,14 @@ const avatarColors = [
   'linear-gradient(135deg, #2db8a6, #1a8a7a)'
 ]
 
-const DEFAULT_ACCOUNTS = [
-  { username: 'admin', password: 'admin123', nickname: '超级管理员' },
-  { username: 'auditor', password: 'auditor123', nickname: '审核员' }
-]
+// 云端已停用的旧演示账号：快捷切换里不再内置，也不允许从 localStorage 里复活
+const DISABLED_ACCOUNTS = ['admin', 'auditor']
+
+const DEFAULT_ACCOUNTS = []
+
+function isDisabledAccount(username) {
+  return DISABLED_ACCOUNTS.includes(String(username || '').trim().toLowerCase())
+}
 
 function roleLabel(role) {
   if (role === 'ADMIN') return '超级管理员'
@@ -196,9 +211,13 @@ function loadQuickAccounts() {
   try {
     const raw = localStorage.getItem(SAVED_ACCOUNTS_KEY)
     if (raw) {
-      const parsed = JSON.parse(raw)
-      if (parsed.length > 0) {
-        quickAccounts.value = parsed.map((a, i) => buildAccountDisplay({ ...a, _colorIdx: i }))
+      const parsed = JSON.parse(raw) || []
+      const list = parsed.filter(a => a && !isDisabledAccount(a.username))
+      if (list.length !== parsed.length) {
+        localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(list))
+      }
+      if (list.length > 0) {
+        quickAccounts.value = list.map((a, i) => buildAccountDisplay({ ...a, _colorIdx: i }))
         return
       }
     }
@@ -210,9 +229,9 @@ function persistAccount(username, password, nickname, role) {
   let list = []
   try {
     const raw = localStorage.getItem(SAVED_ACCOUNTS_KEY)
-    if (raw) list = JSON.parse(raw)
+    if (raw) list = JSON.parse(raw) || []
   } catch {}
-  list = list.filter(a => a.username !== username)
+  list = list.filter(a => a && !isDisabledAccount(a.username) && a.username !== username)
   list.unshift({ username, password, nickname, role })
   if (list.length > 10) list.length = 10
   localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(list))
@@ -283,18 +302,51 @@ const menuTree = computed(() => {
 }
 
 .sidebar-logo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 60px;
   color: #fff;
-  font-size: 18px;
-  line-height: 60px;
-  text-align: center;
+  font-size: 17px;
   font-weight: bold;
-  letter-spacing: 1px;
+  letter-spacing: 0.5px;
+  white-space: nowrap;
+}
+
+.sidebar-logo-img {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  display: block;
 }
 
 .layout-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
+}
+
+.theme-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line-solid);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.theme-btn:hover {
+  background: var(--surface-2);
+  color: var(--text);
 }
 
 .user-info {
@@ -305,14 +357,14 @@ const menuTree = computed(() => {
 }
 
 .user-avatar {
-  background: linear-gradient(135deg, #5b9dff, #4678dc);
+  background: var(--accent);
 }
 
 .user-name {
   color: var(--glass-text);
 }
 
-/* ===== 白色箭头按钮 ===== */
+/* ===== 主题适配的箭头按钮 ===== */
 .arrow-btn {
   display: inline-flex;
   align-items: center;
@@ -320,20 +372,21 @@ const menuTree = computed(() => {
   width: 24px;
   height: 24px;
   border-radius: 6px;
-  color: rgba(255, 255, 255, 0.7);
-  transition: all 0.25s cubic-bezier(0.22, 0.61, 0.36, 1);
+  color: var(--text-3);
+  /* 只过渡 transform / color / background，避免 transition: all 触发不必要的重排重绘 */
+  transition: transform 0.25s cubic-bezier(0.22, 0.61, 0.36, 1), color 0.15s, background 0.15s;
   flex-shrink: 0;
 }
 
 .arrow-btn:hover {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.12);
+  color: var(--text);
+  background: var(--surface-2);
 }
 
 .arrow-btn.arrow-open {
   transform: rotate(180deg);
-  color: #fff;
-  background: rgba(91, 157, 255, 0.2);
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .arrow-btn .el-icon {
@@ -355,10 +408,10 @@ const menuTree = computed(() => {
   right: 0;
   min-width: 240px;
   padding: 6px;
-  background: rgba(14, 18, 32, 0.96);
-  border: 1px solid var(--glass-border);
-  border-radius: var(--glass-radius);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  background: var(--surface-solid);
+  border: 1px solid var(--line-solid);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-pop);
   z-index: 2000;
 }
 
@@ -390,8 +443,8 @@ const menuTree = computed(() => {
 }
 
 .custom-dropdown-item:hover {
-  background: rgba(91, 157, 255, 0.12);
-  color: #fff;
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 /* ===== 账号切换项 ===== */
@@ -428,22 +481,22 @@ const menuTree = computed(() => {
 }
 
 .account-active {
-  background: rgba(91, 157, 255, 0.08);
+  background: var(--accent-soft);
 }
 
 .account-active .account-name {
-  color: #5b9dff;
+  color: var(--accent);
 }
 
 .account-check {
-  color: #5b9dff;
+  color: var(--accent);
   font-size: 16px;
   flex-shrink: 0;
 }
 
 .dropdown-divider {
   height: 1px;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--line-solid);
   margin: 4px 8px;
 }
 
@@ -454,7 +507,7 @@ const menuTree = computed(() => {
 }
 
 .add-account-item:hover {
-  color: #5b9dff;
+  color: var(--accent);
 }
 
 .add-account-item .el-icon {
@@ -468,7 +521,7 @@ const menuTree = computed(() => {
 
 :deep(.add-account-dialog .el-dialog__header) {
   padding: 18px 24px 12px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom: 1px solid var(--line-solid);
   margin-bottom: 0;
 }
 

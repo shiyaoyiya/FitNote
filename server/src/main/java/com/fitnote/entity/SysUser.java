@@ -22,6 +22,8 @@ public class SysUser {
     private String nickname;
     private String avatarUrl;
     private String phone;
+    /** 绑定邮箱：用于忘记密码、修改用户名/密码时的身份校验 */
+    private String email;
     private Integer gender;
     private LocalDate birthday;
     private Integer status;

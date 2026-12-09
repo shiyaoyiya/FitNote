@@ -13,4 +13,4 @@ spring:
 
 logging:
   level:
-    com.fitnote.mapper: debug
+    com.fitnote.mapper: warn

@@ -1,17 +1,23 @@
 package com.fitnote.modules.user;
 
 import com.fitnote.common.BusinessException;
+import com.fitnote.common.EmailUtils;
 import com.fitnote.common.Result;
 import com.fitnote.common.ResultCode;
 import com.fitnote.common.StoragePaths;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fitnote.entity.SysUser;
 import com.fitnote.mapper.SysUserMapper;
+import com.fitnote.modules.user.dto.BindEmailDTO;
+import com.fitnote.modules.user.dto.ChangePasswordDTO;
+import com.fitnote.modules.user.dto.ChangeUsernameDTO;
 import com.fitnote.modules.user.dto.UserProfileDTO;
 import com.fitnote.modules.user.vo.UserProfileVO;
 import com.fitnote.security.SecurityUtils;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -19,7 +25,6 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -27,10 +32,14 @@ import java.util.UUID;
 
 /**
  * 普通用户（小程序 / APP / H5）自己的个人资料接口
- * 路径：/api/user/profile、/api/user/avatar
+ * 路径：/api/user/profile、/api/user/avatar、/api/user/email、/api/user/username、/api/user/password
  *
  * 权限：必须为 USER 类型 JWT（由 JwtAuthFilter + anyRequest.authenticated 保证）
  * 所有操作仅能查看 / 修改当前登录用户自己的资料。
+ *
+ * 账号体系说明：
+ *  - 用户名（username）就是登录账号，也是唯一的展示名称，昵称字段已下线；
+ *  - 邮箱是敏感操作（改用户名 / 改密码）的身份凭证，未绑定前不允许改这两项。
  */
 @RestController
 @RequestMapping("/api/user")
@@ -38,6 +47,7 @@ import java.util.UUID;
 public class UserProfileController {
 
     private final SysUserMapper userMapper;
+    private final PasswordEncoder encoder;
 
     @Value("${fitnote.avatar.base-dir:./data/avatars}")
     private String avatarBaseDir;
@@ -61,9 +71,8 @@ public class UserProfileController {
     }
 
     /**
-     * 修改当前登录用户的个人资料（昵称 / 头像 / 手机号 / 性别 / 生日）
-     * 仅非空字段会被更新；用户名（账号）、密码、统计字段不可在此修改。
-     * 昵称独立于用户名，可自由修改。
+     * 修改当前登录用户的个人资料（头像 / 手机号 / 性别 / 生日）
+     * 仅非空字段会被更新；用户名、邮箱、密码分别由独立接口处理。
      */
     @PutMapping("/profile")
     public Result<UserProfileVO> updateProfile(@RequestBody UserProfileDTO dto) {
@@ -75,16 +84,6 @@ public class UserProfileController {
         }
 
         boolean changed = false;
-        // 昵称独立于用户名（账号），可自由修改，不做唯一性校验
-        if (dto.getNickname() != null) {
-            String nick = dto.getNickname().trim();
-            if (nick.isEmpty()) throw new BusinessException(ResultCode.BAD_REQUEST, "昵称不能为空");
-            if (nick.length() > 30) {
-                throw new BusinessException(ResultCode.BAD_REQUEST, "昵称不超过30字");
-            }
-            u.setNickname(nick);
-            changed = true;
-        }
         if (dto.getAvatarUrl() != null) {
             String a = dto.getAvatarUrl().trim();
             // 仅允许相对 /avatars/** 路径，杜绝 SSRF / 越权外链
@@ -123,6 +122,93 @@ public class UserProfileController {
         // 回查最新数据返回
         SysUser fresh = userMapper.selectById(userId);
         return Result.ok(toVO(fresh));
+    }
+
+    /**
+     * 绑定 / 更换邮箱。
+     * 要求格式合法（DTO 上 @Email + EmailUtils 双重校验），且不能与其他账号重复。
+     * 绑定成功后接口只返回脱敏串（1*********@qq.com），完整邮箱不再下发。
+     */
+    @PostMapping("/email")
+    public Result<UserProfileVO> bindEmail(@Valid @RequestBody BindEmailDTO dto) {
+        Long userId = SecurityUtils.getUserIdOrThrow();
+        SysUser u = userMapper.selectById(userId);
+        if (u == null) throw new BusinessException(ResultCode.NOT_FOUND, "用户不存在");
+        requireActive(u);
+
+        String email = EmailUtils.normalize(dto.getEmail());
+        if (!EmailUtils.isValid(email)) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "邮箱格式不正确");
+        }
+        // 同一邮箱只能绑定一个账号
+        SysUser exists = userMapper.selectOne(new LambdaQueryWrapper<SysUser>()
+                .eq(SysUser::getEmail, email)
+                .last("LIMIT 1"));
+        if (exists != null && !exists.getId().equals(userId)) {
+            throw new BusinessException(ResultCode.CONFLICT, "该邮箱已被其他账号绑定");
+        }
+
+        u.setEmail(email);
+        u.setLastActiveTime(LocalDateTime.now());
+        userMapper.updateById(u);
+        return Result.ok(toVO(u));
+    }
+
+    /**
+     * 修改用户名（用户名即登录账号）。
+     * 前置条件：已绑定邮箱；且请求里必须带上完整绑定邮箱，确认是本人操作。
+     */
+    @PutMapping("/username")
+    public Result<UserProfileVO> changeUsername(@Valid @RequestBody ChangeUsernameDTO dto) {
+        Long userId = SecurityUtils.getUserIdOrThrow();
+        SysUser u = userMapper.selectById(userId);
+        if (u == null) throw new BusinessException(ResultCode.NOT_FOUND, "用户不存在");
+        requireActive(u);
+        requireBoundEmail(u);
+
+        if (!EmailUtils.matches(dto.getEmail(), u.getEmail())) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "邮箱不正确，请输入完整的绑定邮箱");
+        }
+
+        String newUsername = dto.getNewUsername().trim();
+        if (newUsername.length() < 3 || newUsername.length() > 30) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "用户名 3-30 字符");
+        }
+        if (newUsername.equals(u.getUsername())) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "新用户名与当前用户名相同");
+        }
+        Long cnt = userMapper.selectCount(new LambdaQueryWrapper<SysUser>()
+                .eq(SysUser::getUsername, newUsername));
+        if (cnt != null && cnt > 0) throw new BusinessException(ResultCode.CONFLICT, "用户名已存在");
+
+        u.setUsername(newUsername);
+        u.setLastActiveTime(LocalDateTime.now());
+        userMapper.updateById(u);
+
+        SysUser fresh = userMapper.selectById(userId);
+        return Result.ok(toVO(fresh));
+    }
+
+    /**
+     * 修改密码（登录态下自助修改）。
+     * 前置条件：已绑定邮箱；且请求里必须带上完整绑定邮箱。
+     */
+    @PutMapping("/password")
+    public Result<Void> changePassword(@Valid @RequestBody ChangePasswordDTO dto) {
+        Long userId = SecurityUtils.getUserIdOrThrow();
+        SysUser u = userMapper.selectById(userId);
+        if (u == null) throw new BusinessException(ResultCode.NOT_FOUND, "用户不存在");
+        requireActive(u);
+        requireBoundEmail(u);
+
+        if (!EmailUtils.matches(dto.getEmail(), u.getEmail())) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "邮箱不正确，请输入完整的绑定邮箱");
+        }
+
+        u.setPassword(encoder.encode(dto.getNewPassword()));
+        u.setLastActiveTime(LocalDateTime.now());
+        userMapper.updateById(u);
+        return Result.ok();
     }
 
     /**
@@ -171,12 +257,27 @@ public class UserProfileController {
         return Result.ok(url);
     }
 
+    /** 敏感操作前置校验：必须已绑定邮箱 */
+    private void requireBoundEmail(SysUser u) {
+        if (EmailUtils.isBlank(u.getEmail())) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "请先绑定邮箱后再进行此操作");
+        }
+    }
+
+    /** 账号状态校验：封禁账号不允许做敏感操作 */
+    private void requireActive(SysUser u) {
+        if (u.getStatus() == null || u.getStatus() != 1) {
+            throw new BusinessException(ResultCode.FORBIDDEN, "账号已被停用");
+        }
+    }
+
     private UserProfileVO toVO(SysUser u) {
         UserProfileVO vo = new UserProfileVO();
         vo.setId(u.getId());
         vo.setUsername(u.getUsername());
-        vo.setNickname(u.getNickname());
         vo.setAvatarUrl(u.getAvatarUrl());
+        vo.setEmailMasked(EmailUtils.mask(u.getEmail()));
+        vo.setEmailBound(!EmailUtils.isBlank(u.getEmail()));
         vo.setPhone(u.getPhone());
         vo.setGender(u.getGender());
         vo.setBirthday(u.getBirthday());

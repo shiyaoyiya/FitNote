@@ -13,6 +13,7 @@ import com.fitnote.mapper.SysAdminMapper;
 import com.fitnote.modules.announce.dto.AnnouncePageQuery;
 import com.fitnote.modules.announce.dto.AnnounceSaveDTO;
 import com.fitnote.modules.announce.vo.AnnounceVO;
+import com.fitnote.modules.notification.NotificationService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -30,6 +31,7 @@ public class AnnouncementServiceImpl implements AnnouncementService {
 
     private final AnnouncementMapper announcementMapper;
     private final SysAdminMapper sysAdminMapper;
+    private final NotificationService notificationService;
 
     @Override
     public Long saveOrUpdate(AnnounceSaveDTO dto, Long adminId) {
@@ -48,6 +50,10 @@ public class AnnouncementServiceImpl implements AnnouncementService {
                 a.setPublishTime(LocalDateTime.now());
             }
             announcementMapper.insert(a);
+            // 直接「保存并发布」：给所有用户推一条系统公告通知，C 端红点亮起
+            if (targetStatus == 1) {
+                notificationService.notifyAnnouncement(a.getId(), a.getTitle(), a.getContent());
+            }
             return a.getId();
         } else {
             Announcement a = announcementMapper.selectById(dto.getId());
@@ -60,12 +66,16 @@ public class AnnouncementServiceImpl implements AnnouncementService {
             if (dto.getType() != null) a.setType(dto.getType());
             if (dto.getPriority() != null) a.setPriority(dto.getPriority());
             // 草稿 → 发布
-            if (a.getStatus() == 0 && targetStatus == 1) {
+            boolean draftToPublished = a.getStatus() != null && a.getStatus() == 0 && targetStatus == 1;
+            if (draftToPublished) {
                 a.setPublishAdminId(adminId);
                 a.setPublishTime(LocalDateTime.now());
             }
             a.setStatus(targetStatus);
             announcementMapper.updateById(a);
+            if (draftToPublished) {
+                notificationService.notifyAnnouncement(a.getId(), a.getTitle(), a.getContent());
+            }
             return a.getId();
         }
     }
@@ -82,6 +92,8 @@ public class AnnouncementServiceImpl implements AnnouncementService {
                 .set(Announcement::getStatus, 1)
                 .set(Announcement::getPublishAdminId, adminId)
                 .set(Announcement::getPublishTime, LocalDateTime.now()));
+        // 发布成功 → 推送到全部用户站内通知
+        notificationService.notifyAnnouncement(a.getId(), a.getTitle(), a.getContent());
     }
 
     @Override

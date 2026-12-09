@@ -15,7 +15,6 @@ public class RegisterDTO {
     private String password;
     @NotBlank(message = "确认密码必填")
     private String confirmPassword;
-    private String nickname;
     private String phone;
     @AssertTrue(message = "两次密码不一致")
     public boolean isMatch() {

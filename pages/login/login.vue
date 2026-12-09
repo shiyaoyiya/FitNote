@@ -25,7 +25,8 @@
           <!-- #endif -->
           <!-- #ifndef MP-WEIXIN -->
           {{ localMode === 'checking' ? '检测服务器连通性…' :
-             localMode === 'local' ? (authMode === 'login' ? '欢迎回来，登录以同步云端' : '注册账号开启云端备份') :
+             localMode === 'local' ? (authMode === 'login' ? '欢迎回来，登录以同步云端' :
+               authMode === 'register' ? '注册账号开启云端备份' : '验证绑定邮箱，重置登录密码') :
              'Spring Boot 未连接，请启动服务器' }}
           <!-- #endif -->
         </text>
@@ -66,30 +67,111 @@
       </template>
       <!-- #endif -->
 
-      <!-- ====== 非微信环境：仅账号密码登录 ====== -->
+      <!-- ====== 非微信环境：用户名 + 密码 登录 / 注册 ====== -->
       <!-- #ifndef MP-WEIXIN -->
       <template v-if="localMode === 'local'">
-        <view class="auth-tabs">
-          <view :class="['auth-tab', { active: authMode === 'login' }]" @click="switchMode('login')">登录</view>
-          <view :class="['auth-tab', { active: authMode === 'register' }]" @click="switchMode('register')">注册</view>
+        <!-- 找回密码：独立的第三步表单，从登录页「忘记密码」进入 -->
+        <view v-if="authMode === 'forgot'" class="forgot-panel">
+          <view class="forgot-title">找回密码</view>
+          <view class="forgot-desc">
+            {{ forgotStep === 1
+              ? '输入要找回的用户名，下一步验证绑定邮箱'
+              : '请输入该账号绑定的完整邮箱，并设置新密码' }}
+          </view>
+
+          <view class="form-item">
+            <text class="form-label">用户名</text>
+            <input
+              class="form-input"
+              v-model="forgotForm.username"
+              placeholder="请输入要找回的用户名"
+              maxlength="30"
+              :disabled="forgotStep === 2"
+            />
+          </view>
+
+          <template v-if="forgotStep === 2">
+            <view class="form-item">
+              <text class="form-label">绑定邮箱</text>
+              <input
+                class="form-input"
+                v-model="forgotForm.email"
+                type="text"
+                :placeholder="'请输入完整邮箱，例如 ' + forgotEmailHint"
+                maxlength="120"
+              />
+              <text class="form-tip">该账号绑定邮箱为 {{ forgotEmailHint }}，请补全后填写</text>
+            </view>
+            <view class="form-item">
+              <text class="form-label">新密码</text>
+              <view class="pwd-field">
+                <input class="form-input pwd-input" v-model="forgotForm.newPassword" :password="!pwdVisible.forgotNew"
+                  placeholder="6-30 位字符" maxlength="30" />
+                <view class="pwd-eye" @click="togglePwd('forgotNew')">
+                  <text>{{ pwdVisible.forgotNew ? '🙈' : '👁' }}</text>
+                </view>
+              </view>
+            </view>
+            <view class="form-item">
+              <text class="form-label">确认新密码</text>
+              <view class="pwd-field">
+                <input class="form-input pwd-input" v-model="forgotForm.confirmPassword" :password="!pwdVisible.forgotConfirm"
+                  placeholder="请再次输入新密码" maxlength="30" />
+                <view class="pwd-eye" @click="togglePwd('forgotConfirm')">
+                  <text>{{ pwdVisible.forgotConfirm ? '🙈' : '👁' }}</text>
+                </view>
+              </view>
+            </view>
+          </template>
+
+          <button class="btn-primary" @click="handleForgot" :disabled="authLoading">
+            {{ authLoading ? '处理中…' : (forgotStep === 1 ? '下一步' : '保存新密码') }}
+          </button>
+
+          <view class="back-row">
+            <text class="back-link" @click="backToLogin">返回登录</text>
+          </view>
         </view>
 
-        <view class="form-item">
-          <text class="form-label">账号</text>
-          <input class="form-input" v-model="authForm.username" placeholder="请输入账号（3-30 字符）" maxlength="30" />
-        </view>
-        <view class="form-item">
-          <text class="form-label">密码</text>
-          <input class="form-input" v-model="authForm.password" password placeholder="6-30 位字符" maxlength="30" />
-        </view>
-        <view v-if="authMode === 'register'" class="form-item">
-          <text class="form-label">确认密码</text>
-          <input class="form-input" v-model="authForm.confirmPassword" password placeholder="请再次输入密码" maxlength="30" />
-        </view>
+        <view v-else class="auth-form">
+          <view class="auth-tabs">
+            <view :class="['auth-tab', { active: authMode === 'login' }]" @click="switchMode('login')">登录</view>
+            <view :class="['auth-tab', { active: authMode === 'register' }]" @click="switchMode('register')">注册</view>
+          </view>
 
-        <button class="btn-primary" @click="handleAuth" :disabled="authLoading">
-          {{ authLoading ? '处理中…' : (authMode === 'login' ? '登录' : '注册并登录') }}
-        </button>
+          <view class="form-item">
+            <text class="form-label">用户名</text>
+            <input class="form-input" v-model="authForm.username" placeholder="请输入用户名（3-30 字符）" maxlength="30" />
+          </view>
+          <view class="form-item">
+            <text class="form-label">密码</text>
+            <view class="pwd-field">
+              <input class="form-input pwd-input" v-model="authForm.password" :password="!pwdVisible.password"
+                placeholder="6-30 位字符" maxlength="30" />
+              <view class="pwd-eye" @click="togglePwd('password')">
+                <text>{{ pwdVisible.password ? '🙈' : '👁' }}</text>
+              </view>
+            </view>
+          </view>
+          <view v-if="authMode === 'register'" class="form-item">
+            <text class="form-label">确认密码</text>
+            <view class="pwd-field">
+              <input class="form-input pwd-input" v-model="authForm.confirmPassword" :password="!pwdVisible.confirm"
+                placeholder="请再次输入密码" maxlength="30" />
+              <view class="pwd-eye" @click="togglePwd('confirm')">
+                <text>{{ pwdVisible.confirm ? '🙈' : '👁' }}</text>
+              </view>
+            </view>
+          </view>
+
+          <button class="btn-primary" @click="handleAuth" :disabled="authLoading">
+            {{ authLoading ? '处理中…' : (authMode === 'login' ? '登录' : '注册并登录') }}
+          </button>
+
+          <view v-if="authMode === 'login'" class="forgot-row">
+            <text class="forgot-link" @click="switchMode('forgot')">忘记密码？</text>
+          </view>
+        </view>
       </template>
       <!-- #endif -->
 
@@ -141,6 +223,8 @@
     isLoggedIn,
     me,
     isLocalServerAvailable,
+    forgotPasswordPrecheck,
+    resetPassword,
   } from '@/utils/serverBackup.js'
   import { SERVER_ENV, getServerBaseUrl } from '@/utils/serverConfig.js'
   import { setTokens } from '@/utils/serverRequest.js'
@@ -156,12 +240,12 @@
 
   // HMR 兜底：若 registerUser 编译缓存版本未携带 confirmPassword，则改用直连请求
   // POST {baseUrl}/api/auth/user/register —— Spring Boot 注册接口
-  async function registerUserFallback({ username, password, confirmPassword, nickname }) {
+  async function registerUserFallback({ username, password, confirmPassword }) {
     return new Promise((resolve, reject) => {
       uni.request({
         url: getServerBaseUrl() + '/api/auth/user/register',
         method: 'POST',
-        data: { username, password, confirmPassword, nickname },
+        data: { username, password, confirmPassword },
         header: { 'Content-Type': 'application/json' },
         success: (res) => {
           const d = res && res.data ? res.data : null
@@ -215,12 +299,28 @@
         // 当前是登录 Tab 还是注册 Tab（仅非微信账号密码模式使用）
         authMode: 'login',
         authLoading: false,
-        // 账号密码表单（非微信模式）
+        // 用户名密码表单（非微信模式；用户名即登录账号）
         authForm: {
           username: '',
           password: '',
           confirmPassword: '',
-          nickname: '',
+        },
+        // 找回密码：1=输入用户名 2=输入绑定邮箱+新密码
+        forgotStep: 1,
+        // 预检返回的脱敏邮箱，用作邮箱输入框 placeholder 提示
+        forgotEmailHint: '',
+        forgotForm: {
+          username: '',
+          email: '',
+          newPassword: '',
+          confirmPassword: '',
+        },
+        // 密码明暗切换开关（常驻小眼睛，切换输入框也不会重置）
+        pwdVisible: {
+          password: false,
+          confirm: false,
+          forgotNew: false,
+          forgotConfirm: false,
         },
         statusType: '',
         statusMessage: '',
@@ -282,11 +382,104 @@
       // #endif
     },
     methods: {
+      /** 密码小眼睛：切换明文/密文 */
+      togglePwd(key) {
+        if (!Object.prototype.hasOwnProperty.call(this.pwdVisible, key)) return
+        this.pwdVisible[key] = !this.pwdVisible[key]
+      },
       switchMode(m) {
         if (this.authLoading || this.authMode === m) return
+        // 进入找回密码时重置为第一步；离开时清空临时输入
+        if (m === 'forgot') {
+          this.forgotStep = 1
+          this.forgotEmailHint = ''
+          this.forgotForm = { username: this.authForm.username.trim(), email: '', newPassword: '', confirmPassword: '' }
+        } else {
+          this.forgotStep = 1
+          this.forgotEmailHint = ''
+          this.forgotForm = { username: '', email: '', newPassword: '', confirmPassword: '' }
+        }
         this.authMode = m
         this.statusMessage = ''
         this.statusType = ''
+        // 切换模式时恢复密码为密文，避免上一次的明文状态带过去
+        this.pwdVisible = { password: false, confirm: false, forgotNew: false, forgotConfirm: false }
+      },
+      /** 找回密码 → 返回登录（保留已输入的用户名） */
+      backToLogin() {
+        if (this.authLoading) return
+        this.authForm.username = this.forgotForm.username || this.authForm.username
+        this.authMode = 'login'
+        this.forgotStep = 1
+        this.forgotEmailHint = ''
+        this.forgotForm = { username: '', email: '', newPassword: '', confirmPassword: '' }
+        this.setStatus('', '')
+      },
+      /**
+       * 找回密码两步流程：
+       * 第一步 用户名 → 预检拿脱敏邮箱提示（未绑定邮箱则无法继续）
+       * 第二步 完整邮箱 + 新密码 → 校验通过后保存，失败（邮箱不符/用户名不存在）不允许保存
+       */
+      async handleForgot() {
+        if (this.authLoading) return
+        const username = (this.forgotForm.username || '').trim()
+        this.statusMessage = ''
+        this.statusType = ''
+
+        if (this.forgotStep === 1) {
+          if (!username) return uni.showToast({ title: '请输入用户名', icon: 'none' })
+          this.authLoading = true
+          try {
+            const hint = await forgotPasswordPrecheck(username)
+            if (!hint || !hint.emailBound) {
+              this.setStatus('error', '该账号未绑定邮箱，无法自助找回密码')
+              return
+            }
+            this.forgotForm.username = hint.username || username
+            this.forgotEmailHint = hint.maskedEmail || ''
+            this.forgotStep = 2
+            this.setStatus('success', '请补全绑定邮箱并设置新密码')
+          } catch (e) {
+            this.setStatus('error', e.message || '用户名不存在或查询失败')
+          } finally {
+            this.authLoading = false
+          }
+          return
+        }
+
+        // 第二步：校验输入
+        const email = (this.forgotForm.email || '').trim()
+        const newPassword = this.forgotForm.newPassword || ''
+        const confirmPassword = this.forgotForm.confirmPassword || ''
+        if (!email) return uni.showToast({ title: '请输入绑定邮箱', icon: 'none' })
+        if (!/^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(email)) {
+          return uni.showToast({ title: '邮箱格式不正确', icon: 'none' })
+        }
+        if (newPassword.length < 6 || newPassword.length > 30) {
+          return uni.showToast({ title: '新密码长度需 6-30 位', icon: 'none' })
+        }
+        if (newPassword !== confirmPassword) {
+          return uni.showToast({ title: '两次输入的新密码不一致', icon: 'none' })
+        }
+
+        this.authLoading = true
+        try {
+          await resetPassword({ username, email, newPassword, confirmPassword })
+          uni.showToast({ title: '新密码已保存', icon: 'success' })
+          this.authForm.username = username
+          this.authForm.password = ''
+          this.authMode = 'login'
+          this.pwdVisible = { password: false, confirm: false, forgotNew: false, forgotConfirm: false }
+          this.forgotStep = 1
+          this.forgotEmailHint = ''
+          this.forgotForm = { username: '', email: '', newPassword: '', confirmPassword: '' }
+          this.setStatus('success', '新密码已保存，请用新密码登录')
+        } catch (e) {
+          // 邮箱与绑定邮箱不一致 / 用户名不存在时后端直接拒绝保存
+          this.setStatus('error', e.message || '保存失败')
+        } finally {
+          this.authLoading = false
+        }
       },
       /**
        * 重新检测服务器连通性（登录页"重新检测"按钮）
@@ -447,7 +640,7 @@
        */
       async handleAuth() {
         if (!this.authForm.username || !this.authForm.password) {
-          return uni.showToast({ title: '请填写账号和密码', icon: 'none' })
+          return uni.showToast({ title: '请填写用户名和密码', icon: 'none' })
         }
         if (this.authMode === 'register') {
           if (!this.authForm.confirmPassword) {
@@ -460,7 +653,7 @@
             return uni.showToast({ title: '密码长度需 6-30 位', icon: 'none' })
           }
           if (this.authForm.username.length < 3 || this.authForm.username.length > 30) {
-            return uni.showToast({ title: '账号长度需 3-30 字符', icon: 'none' })
+            return uni.showToast({ title: '用户名长度需 3-30 字符', icon: 'none' })
           }
         }
         this.authLoading = true
@@ -471,7 +664,6 @@
               username: this.authForm.username.trim(),
               password: this.authForm.password,
               confirmPassword: this.authForm.confirmPassword,
-              nickname: this.authForm.nickname ? this.authForm.nickname.trim() : undefined,
             }
             try {
               await registerUser(regPayload)
@@ -633,6 +825,74 @@
     font-size: 14px;
     color: var(--text-primary);
     box-sizing: border-box;
+  }
+
+  /* 密码框 + 常驻小眼睛 */
+  .pwd-field {
+    position: relative;
+  }
+
+  .pwd-input {
+    padding-right: 44px;
+  }
+
+  .pwd-eye {
+    position: absolute;
+    right: 4px;
+    top: 0;
+    height: 100%;
+    width: 40px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 16px;
+    color: var(--text-muted);
+  }
+
+  .pwd-eye:active {
+    opacity: 0.6;
+  }
+
+  .form-tip {
+    display: block;
+    margin-top: 6px;
+    font-size: 12px;
+    color: var(--text-muted);
+    line-height: 1.5;
+  }
+
+  /* 忘记密码：登录页内的独立表单 */
+  .forgot-panel {
+    margin-top: 6px;
+  }
+
+  .forgot-title {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--text-primary);
+    margin-bottom: 4px;
+  }
+
+  .forgot-desc {
+    font-size: 12.5px;
+    color: var(--text-muted);
+    line-height: 1.5;
+    margin-bottom: 14px;
+  }
+
+  .forgot-row {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 12px;
+  }
+
+  .forgot-link {
+    font-size: 13px;
+    color: var(--primary, #379bff);
+  }
+
+  .forgot-link:active {
+    opacity: 0.6;
   }
 
   .btn-primary {

@@ -42,14 +42,27 @@ public class UserController {
     }
 
     @PutMapping("/{id}/ban")
+    @org.springframework.security.access.prepost.PreAuthorize("hasPermission('', 'user:status')")
     public Result<?> ban(@PathVariable Long id) {
         userService.ban(id);
         return Result.ok();
     }
 
     @PutMapping("/{id}/unban")
+    @org.springframework.security.access.prepost.PreAuthorize("hasPermission('', 'user:status')")
     public Result<?> unban(@PathVariable Long id) {
         userService.unban(id);
+        return Result.ok();
+    }
+
+    /**
+     * 删除用户（逻辑删除，用于清理测试账号）。
+     * 只允许超级管理员调用：删除是不可逆的运营动作，审核员不应具备。
+     */
+    @DeleteMapping("/{id}")
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN')")
+    public Result<?> delete(@PathVariable Long id) {
+        userService.deleteUser(id);
         return Result.ok();
     }
 

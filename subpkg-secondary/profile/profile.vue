@@ -2,20 +2,23 @@
   页面：个人资料（我的）
   路由：/subpkg-secondary/profile/profile（pages.json 注册，导航栏标题“个人资料”）
   职责：
-    1) 展示并编辑账号资料：头像（点击上传）、昵称（行内编辑）、账号、注册时间；
-    2) 只读展示训练统计：累计训练天数 / 累计训练总量（本地 storage 聚合）；
-    3) 入口与操作：服务器连接状态检测并跳转服务器设置、保存修改、退出登录；
-    4) 双模式兼容：微信小程序云开发模式（cloudAuth）与本地 Spring Boot 后端模式（serverCommunity）并存，
+    1) 展示并编辑账号资料：头像（点击上传）、用户名（只读，改用户名走「账号安全」入口）、绑定邮箱（脱敏展示）、注册时间；
+    2) 账号安全：绑定/更换邮箱，修改用户名、修改密码（两者均需已绑定邮箱并输入绑定邮箱确认本人操作）；
+    3) 只读展示训练统计：累计训练天数 / 累计训练总量（本地 storage 聚合）；
+    4) 入口与操作：服务器连接状态检测并跳转服务器设置、退出登录；
+    5) 双模式兼容：微信小程序云开发模式（cloudAuth）与本地 Spring Boot 后端模式（serverCommunity）并存，
        全部通过 _isCloudMode() 分支切换。
   数据流：
-    本地服务器模式 → GET /api/user/profile 拉资料、PUT /api/user/profile 保存、POST /api/user/avatar 传头像；
+    本地服务器模式 → GET /api/user/profile 拉资料、POST /api/user/email 绑邮箱、
+    PUT /api/user/username 改用户名、PUT /api/user/password 改密码、POST /api/user/avatar 传头像；
     云开发模式 → utils/cloudAuth.js 的 cloudUpdateProfile / cloudUploadAvatar。
     离线兜底：profile 缓存（utils/serverRequest.js: cacheProfile/getCachedProfile，24h）、
     头像 base64 本地缓存（downloadAndCacheAvatar）；训练统计直接扫本地 storage 的
     fitness_daydata_* 键聚合，不经过后端。
 -->
 <template>
-  <scroll-view class="container" :class="{ dark: daySettingsStore.isDarkMode, light: !daySettingsStore.isDarkMode, 'liquid-glass': daySettingsStore.liquidGlassEnabled }">
+  <scroll-view class="container" scroll-y="true" :show-scrollbar="false"
+    :class="{ dark: daySettingsStore.isDarkMode, light: !daySettingsStore.isDarkMode, 'liquid-glass': daySettingsStore.liquidGlassEnabled }">
     <view class="profile-card">
       <!-- 头像区 -->
       <view class="avatar-area" @click="handleChooseAvatar">
@@ -29,34 +32,45 @@
         <text class="avatar-hint">{{ avatarUploading ? '上传中…' : '点击更换头像' }}</text>
       </view>
 
-      <!-- 昵称 + 账号信息 -->
+      <!-- 账号信息：用户名（唯一展示名称）+ 绑定邮箱 -->
       <view class="section-title">账号信息</view>
-      <!-- 昵称：默认只读，点击进入编辑 -->
-      <view class="info-row" v-if="!editingNickname" @click="startEditNickname">
-        <text class="info-label">昵称</text>
+      <view class="info-row">
+        <text class="info-label">用户名</text>
+        <text class="info-value">{{ profile.username || '-' }}</text>
+      </view>
+      <view class="info-row" @click="openBindEmail">
+        <text class="info-label">绑定邮箱</text>
         <view class="info-value-row">
-          <text class="info-value">{{ form.nickname || '-' }}</text>
+          <text class="info-value" :class="{ 'email-unbound': !profile.emailBound }">
+            {{ profile.emailBound ? profile.emailMasked : '未绑定，点击绑定' }}
+          </text>
           <text class="edit-arrow">›</text>
         </view>
       </view>
-      <view class="info-row edit-row" v-else>
-        <text class="info-label">昵称</text>
-        <view class="edit-input-wrap">
-          <input class="edit-input" v-model="form.nickname" placeholder="请输入昵称" maxlength="30" :focus="true" @blur="saveNickname" @confirm="saveNickname" />
-          <text class="edit-done" @click="saveNickname">完成</text>
-        </view>
-      </view>
-      <!-- #ifndef MP-WEIXIN -->
-      <view class="info-row">
-        <text class="info-label">账号</text>
-        <text class="info-value">{{ profile.username || '-' }}</text>
-      </view>
-      <!-- #endif -->
       <!-- 注册时间：仅本地服务端模式显示（云开发无此字段） -->
       <view class="info-row" v-if="!_isCloudMode()">
         <text class="info-label">注册时间</text>
         <text class="info-value">{{ formatDate(profile.registerTime) }}</text>
       </view>
+
+      <!-- 账号安全：修改用户名 / 修改密码（均要求先绑定邮箱，并输入绑定邮箱确认本人操作） -->
+      <template v-if="!_isCloudMode()">
+        <view class="section-title">账号安全</view>
+        <view class="info-row" @click="openChangeUsername">
+          <text class="info-label">修改用户名</text>
+          <view class="info-value-row">
+            <text class="info-value">{{ profile.emailBound ? '需验证邮箱' : '需先绑定邮箱' }}</text>
+            <text class="edit-arrow">›</text>
+          </view>
+        </view>
+        <view class="info-row" @click="openChangePassword">
+          <text class="info-label">修改密码</text>
+          <view class="info-value-row">
+            <text class="info-value">{{ profile.emailBound ? '需验证邮箱' : '需先绑定邮箱' }}</text>
+            <text class="edit-arrow">›</text>
+          </view>
+        </view>
+      </template>
 
       <!-- 训练统计（只读） -->
       <view class="section-title">训练统计</view>
@@ -68,10 +82,6 @@
         <text class="info-label">累计训练总量</text>
         <text class="info-value">{{ formatVolume(computedStats.totalVolumeKg) }} kg</text>
       </view>
-
-      <button class="btn-primary" @click="handleSave" :disabled="saving">
-        {{ saving ? '保存中…' : '保存修改' }}
-      </button>
 
       <view v-if="statusMessage" class="status-banner" :class="statusType">
         <text class="status-icon">{{ statusType === 'success' ? '✅' : '❌' }}</text>
@@ -92,6 +102,84 @@
         {{ loggingOut ? '退出中…' : '退出登录' }}
       </button>
     </view>
+
+    <!-- 弹层：绑定邮箱 / 修改用户名 / 修改密码（三选一，共用一个遮罩） -->
+    <view v-if="modalType" class="modal-mask" @click="closeModal">
+      <view class="modal-card" @click.stop>
+        <view class="modal-title">{{ modalTitle }}</view>
+        <view class="modal-desc">{{ modalDesc }}</view>
+
+        <!-- 绑定邮箱 -->
+        <template v-if="modalType === 'bindEmail'">
+          <view class="form-item">
+            <text class="form-label">邮箱</text>
+            <input
+              class="form-input"
+              v-model="modalForm.email"
+              placeholder="请输入邮箱，如 name@example.com"
+              maxlength="120"
+            />
+          </view>
+        </template>
+
+        <!-- 修改用户名 -->
+        <template v-if="modalType === 'username'">
+          <view class="form-item">
+            <text class="form-label">新用户名</text>
+            <input class="form-input" v-model="modalForm.newUsername" placeholder="3-30 字符，支持中英文/数字/下划线" maxlength="30" />
+          </view>
+          <view class="form-item">
+            <text class="form-label">绑定邮箱</text>
+            <input
+              class="form-input"
+              v-model="modalForm.email"
+              :placeholder="'请输入完整绑定邮箱：' + (profile.emailMasked || '')"
+              maxlength="120"
+            />
+          </view>
+        </template>
+
+        <!-- 修改密码 -->
+        <template v-if="modalType === 'password'">
+          <view class="form-item">
+            <text class="form-label">绑定邮箱</text>
+            <input
+              class="form-input"
+              v-model="modalForm.email"
+              :placeholder="'请输入完整绑定邮箱：' + (profile.emailMasked || '')"
+              maxlength="120"
+            />
+          </view>
+          <view class="form-item">
+            <text class="form-label">新密码</text>
+            <view class="pwd-field">
+              <input class="form-input pwd-input" v-model="modalForm.newPassword" :password="!pwdVisible.newPassword"
+                placeholder="6-30 位字符" maxlength="30" />
+              <view class="pwd-eye" @click="togglePwd('newPassword')">
+                <text>{{ pwdVisible.newPassword ? '🙈' : '👁' }}</text>
+              </view>
+            </view>
+          </view>
+          <view class="form-item">
+            <text class="form-label">确认新密码</text>
+            <view class="pwd-field">
+              <input class="form-input pwd-input" v-model="modalForm.confirmPassword" :password="!pwdVisible.confirmPassword"
+                placeholder="请再次输入新密码" maxlength="30" />
+              <view class="pwd-eye" @click="togglePwd('confirmPassword')">
+                <text>{{ pwdVisible.confirmPassword ? '🙈' : '👁' }}</text>
+              </view>
+            </view>
+          </view>
+        </template>
+
+        <view class="modal-actions">
+          <button class="modal-btn ghost" @click="closeModal">取消</button>
+          <button class="modal-btn primary" :disabled="modalLoading" @click="submitModal">
+            {{ modalLoading ? '提交中…' : '确认' }}
+          </button>
+        </view>
+      </view>
+    </view>
   </scroll-view>
 </template>
 
@@ -106,8 +194,10 @@
   } from '@/utils/serverBackup.js'
   import {
     getMyProfile,
-    updateMyProfile,
     uploadMyAvatar,
+    bindEmail,
+    changeUsername,
+    changePassword,
   } from '@/subpkg-secondary/utils/serverCommunity.js'
   import {
     updateCurrentUser,
@@ -136,20 +226,30 @@
       const pad = (n) => n.toString().padStart(2, '0')
       return {
         daySettingsStore: useDaySettingsStore(),
-        // 后端/云返回的完整用户资料（展示账号、注册时间等只读字段）
+        // 后端/云返回的完整用户资料（展示用户名、邮箱、注册时间等字段）
         profile: {},
-        // 可编辑表单镜像：昵称 / 头像地址 / 生日，保存时与 profile 同步
+        // 可编辑表单镜像：目前只有头像（头像上传后立即写库，无需点保存）
         form: {
-          nickname: '',
           avatarUrl: '',
-          birthday: '',
         },
         todayStr: `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`,
         // 各操作进行中标记（按钮 loading/防重复提交）
-        saving: false,
         avatarUploading: false,
         loggingOut: false,
-        editingNickname: false,
+        // 敏感操作弹层：'' | 'bindEmail' | 'username' | 'password'
+        modalType: '',
+        modalLoading: false,
+        modalForm: {
+          email: '',
+          newUsername: '',
+          newPassword: '',
+          confirmPassword: '',
+        },
+        // 密码框明文/密文开关（常驻小眼睛，切输入框也不重置）
+        pwdVisible: {
+          newPassword: false,
+          confirmPassword: false,
+        },
         // 顶部状态横幅（成功/失败提示，3.5s 自动消失）
         statusType: '',
         statusMessage: '',
@@ -209,6 +309,26 @@
           return { totalTrainDays: 0, totalVolumeKg: 0 }
         }
       },
+      /** 弹层标题 */
+      modalTitle() {
+        if (this.modalType === 'bindEmail') return this.profile.emailBound ? '更换绑定邮箱' : '绑定邮箱'
+        if (this.modalType === 'username') return '修改用户名'
+        if (this.modalType === 'password') return '修改密码'
+        return ''
+      },
+      /** 弹层说明：绑定邮箱 / 敏感操作的身份校验规则 */
+      modalDesc() {
+        if (this.modalType === 'bindEmail') {
+          return '邮箱用于找回密码和修改用户名/密码时的身份验证，请填写常用邮箱。'
+        }
+        if (this.modalType === 'username') {
+          return '请补全当前绑定的邮箱 ' + (this.profile.emailMasked || '') + '，验证通过后用户名立即生效。'
+        }
+        if (this.modalType === 'password') {
+          return '请补全当前绑定的邮箱 ' + (this.profile.emailMasked || '') + '，验证通过后设置新密码。'
+        }
+        return ''
+      },
     },
     watch: {
       // 头像 URL 变化时重置错误兜底状态
@@ -267,17 +387,13 @@
           const vo = local ? {
             id: local.id,
             username: local.openid ? ('wx_' + (local.openid).slice(-6)) : (local.username || '云用户'),
-            nickname: local.nickname || '',
             avatarUrl: local.avatarUrl || '',
-            birthday: local.birthday || '',
             totalTrainDays: local.totalTrainDays ?? 0,
             totalVolumeKg: local.totalVolumeKg ?? 0,
             registerTime: local.createTime || local.registerTime || '',
           } : null
           this.profile = vo || {}
-          this.form.nickname = vo?.nickname || vo?.username || ''
           this.form.avatarUrl = vo?.avatarUrl || ''
-          this.form.birthday = vo?.birthday || ''
           // 预下载头像为 base64 缓存，供离线/云存储不可达时兜底显示
           if (vo?.avatarUrl) {
             downloadAndCacheAvatar(vo.avatarUrl).catch(() => {})
@@ -292,39 +408,35 @@
         const initialVo = cached || (localUser ? {
           id: localUser.id,
           username: localUser.username || '',
-          nickname: localUser.nickname || '',
           avatarUrl: localUser.avatarUrl || '',
-          birthday: localUser.birthday || '',
+          emailMasked: localUser.emailMasked || '',
+          emailBound: !!localUser.emailBound,
           totalTrainDays: localUser.totalTrainDays ?? 0,
           totalVolumeKg: localUser.totalVolumeKg ?? 0,
           registerTime: localUser.createTime || localUser.registerTime || '',
         } : null)
         if (initialVo) {
           this.profile = initialVo
-          this.form.nickname = initialVo.nickname || initialVo.username || ''
           this.form.avatarUrl = initialVo.avatarUrl || ''
-          this.form.birthday = initialVo.birthday || ''
         }
 
         // 2) 异步拉取服务器最新资料（GET /api/user/profile，需登录）
         try {
           const vo = await getMyProfile()
           this.profile = vo || {}
-          // 昵称独立于账号（username），可自由修改
-          this.form.nickname = vo?.nickname || vo?.username || ''
           this.form.avatarUrl = vo?.avatarUrl || ''
-          this.form.birthday = vo?.birthday || ''
           // 写离线缓存（24h），服务器不可达时也能显示账号信息
           cacheProfile(vo)
           // 预下载头像为 base64 缓存，供离线/服务器地址变化时兜底显示
           if (vo?.avatarUrl) {
             downloadAndCacheAvatar(vo.avatarUrl).catch(() => {})
           }
-          // 同步本地登录态（后端最新昵称/头像等；缺失字段不会覆盖本地）
+          // 同步本地登录态（后端最新用户名/头像/邮箱；缺失字段不会覆盖本地）
           const next = updateCurrentUser({
             username: vo?.username,
-            nickname: vo?.nickname || vo?.username,
             avatarUrl: vo?.avatarUrl,
+            emailMasked: vo?.emailMasked,
+            emailBound: vo?.emailBound,
             totalTrainDays: vo?.totalTrainDays,
             totalVolumeKg: vo?.totalVolumeKg,
             registerTime: vo?.registerTime,
@@ -369,10 +481,6 @@
             removeCachedAvatarImage(url)
             this.setStatus('error', '头像加载失败，请点击头像重新上传')
           })
-      },
-      // 生日 picker 回调（当前页面未暴露生日选择 UI，预留接口）
-      onBirthdayChange(e) {
-        this.form.birthday = e.detail.value || ''
       },
       /**
        * 更换头像：选图 → 微信端 1:1 裁剪 → 按模式上传：
@@ -448,109 +556,151 @@
           this.avatarUploading = false
         }
       },
-      /**
-       * 保存修改：提交昵称与生日。云开发走 cloudUpdateProfile；
-       * 本地后端走 PUT /api/user/profile。成功后同步本地登录态、刷新离线缓存并广播用户变更。
-       */
-      async handleSave() {
-        const nickname = (this.form.nickname || '').trim()
-        const birthday = this.form.birthday || null
-        this.saving = true
-        this.setStatus('', '')
-        try {
-          let vo = null
-          if (this._isCloudMode()) {
-            // #ifdef MP-WEIXIN
-            const patch = {}
-            if (nickname) patch.nickname = nickname
-            const updated = await cloudUpdateProfile(patch)
-            vo = {
-              id: updated.id,
-              username: this.profile.username,
-              nickname: updated.nickname,
-              avatarUrl: updated.avatarUrl,
-              birthday: birthday || null,
-              totalTrainDays: this.profile.totalTrainDays ?? 0,
-              totalVolumeKg: this.profile.totalVolumeKg ?? 0,
-              registerTime: this.profile.registerTime || '',
-            }
-            this.profile.birthday = birthday || null
-            // #endif
-          } else {
-            // PUT /api/user/profile：提交 { nickname, birthday }
-            vo = await updateMyProfile({ nickname, birthday })
-          }
-          this.profile = vo || this.profile
-          this.form.nickname = vo?.nickname || this.form.nickname
-          const next = updateCurrentUser({
-            username: vo?.username,
-            nickname: vo?.nickname || vo?.username,
-            avatarUrl: vo?.avatarUrl,
-            totalTrainDays: vo?.totalTrainDays,
-            totalVolumeKg: vo?.totalVolumeKg,
-          })
-          uni.$emit && uni.$emit('cloud-user-changed', next)
-          // 同步更新离线缓存
-          cacheProfile(this.profile)
-          this.setStatus('success', '保存成功')
-          uni.showToast({ title: '已保存', icon: 'success' })
-        } catch (e) {
-          this.setStatus('error', e.message || '保存失败')
-        } finally {
-          this.saving = false
-        }
-      },
-      // 进入昵称行内编辑态（只读行 ↔ 输入框切换）
-      startEditNickname() {
-        this.editingNickname = true
-      },
-      /**
-       * 昵称行内保存：校验非空与 30 字上限，与原值相同则不提交；
-       * 有变更时云开发走 cloudUpdateProfile，本地后端走 PUT /api/user/profile，
-       * 成功后同步登录态、刷新缓存、广播用户变更。
-       */
-      async saveNickname() {
-        if (!this.editingNickname) return
-        const nickname = (this.form.nickname || '').trim()
-        if (!nickname) {
-          uni.showToast({ title: '昵称不能为空', icon: 'none' })
+      // ===================== 账号安全：绑定邮箱 / 修改用户名 / 修改密码 =====================
+
+      /** 打开绑定邮箱弹层（已绑定则视为换绑） */
+      openBindEmail() {
+        if (this._isCloudMode()) {
+          uni.showToast({ title: '当前登录方式暂不支持邮箱绑定', icon: 'none' })
           return
         }
-        if (nickname.length > 30) {
-          uni.showToast({ title: '昵称不超过30字', icon: 'none' })
+        this.modalForm = { email: '', newUsername: '', newPassword: '', confirmPassword: '' }
+        this.pwdVisible = { newPassword: false, confirmPassword: false }
+        this.modalType = 'bindEmail'
+        this.modalLoading = false
+      },
+
+      /** 打开修改用户名弹层；未绑定邮箱时不放行，先引导去绑定 */
+      openChangeUsername() {
+        if (!this.ensureEmailBound()) return
+        this.modalForm = { email: '', newUsername: '', newPassword: '', confirmPassword: '' }
+        this.pwdVisible = { newPassword: false, confirmPassword: false }
+        this.modalType = 'username'
+        this.modalLoading = false
+      },
+
+      /** 打开修改密码弹层；未绑定邮箱时不放行，先引导去绑定 */
+      openChangePassword() {
+        if (!this.ensureEmailBound()) return
+        this.modalForm = { email: '', newUsername: '', newPassword: '', confirmPassword: '' }
+        this.pwdVisible = { newPassword: false, confirmPassword: false }
+        this.modalType = 'password'
+        this.modalLoading = false
+      },
+
+      /** 敏感操作的前置条件：必须已绑定邮箱 */
+      ensureEmailBound() {
+        if (this.profile.emailBound) return true
+        uni.showModal({
+          title: '请先绑定邮箱',
+          content: '修改用户名和密码需要先绑定邮箱，绑定后才能验证本人身份。现在去绑定？',
+          confirmText: '去绑定',
+          cancelText: '稍后',
+          success: (res) => {
+            if (res.confirm) this.openBindEmail()
+          },
+        })
+        return false
+      },
+
+      closeModal() {
+        if (this.modalLoading) return
+        this.modalType = ''
+      },
+
+      /** 密码小眼睛：切换指定密码框的明文/密文 */
+      togglePwd(key) {
+        if (!Object.prototype.hasOwnProperty.call(this.pwdVisible, key)) return
+        this.pwdVisible[key] = !this.pwdVisible[key]
+      },
+
+      /** 统一提交入口：按当前弹层类型走对应接口 */
+      async submitModal() {
+        if (this.modalLoading) return
+        const email = (this.modalForm.email || '').trim()
+        const EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/
+
+        // 1) 绑定邮箱：只校验格式，成功后后端只回传脱敏串
+        if (this.modalType === 'bindEmail') {
+          if (!email) return uni.showToast({ title: '请输入邮箱', icon: 'none' })
+          if (!EMAIL_RE.test(email)) return uni.showToast({ title: '邮箱格式不正确', icon: 'none' })
+          this.modalLoading = true
+          try {
+            const vo = await bindEmail(email)
+            this.applyProfile(vo)
+            this.modalType = ''
+            this.setStatus('success', '邮箱绑定成功')
+            uni.showToast({ title: '绑定成功', icon: 'success' })
+          } catch (e) {
+            this.setStatus('error', e.message || '绑定失败')
+          } finally {
+            this.modalLoading = false
+          }
           return
         }
-        this.editingNickname = false
-        // 昵称有变化才提交
-        if (nickname === (this.profile.nickname || this.profile.username || '')) return
-        try {
-          let vo = null
-          if (this._isCloudMode()) {
-            // #ifdef MP-WEIXIN
-            const updated = await cloudUpdateProfile({ nickname })
-            vo = {
-              id: updated.id,
-              username: this.profile.username,
-              nickname: updated.nickname,
-              avatarUrl: updated.avatarUrl,
-            }
-            // #endif
-          } else {
-            vo = await updateMyProfile({ nickname })
+
+        // 2) 修改用户名 / 修改密码：必须带完整绑定邮箱
+        if (!email) return uni.showToast({ title: '请输入绑定邮箱', icon: 'none' })
+        if (!EMAIL_RE.test(email)) return uni.showToast({ title: '邮箱格式不正确', icon: 'none' })
+
+        if (this.modalType === 'username') {
+          const newUsername = (this.modalForm.newUsername || '').trim()
+          if (newUsername.length < 3 || newUsername.length > 30) {
+            return uni.showToast({ title: '用户名长度需 3-30 字符', icon: 'none' })
           }
-          this.profile = vo || this.profile
-          this.form.nickname = vo?.nickname || nickname
-          const next = updateCurrentUser({
-            username: vo?.username,
-            nickname: vo?.nickname || vo?.username,
-          })
-          uni.$emit && uni.$emit('cloud-user-changed', next)
-          // 同步更新离线缓存
-          cacheProfile(this.profile)
-          uni.showToast({ title: '昵称已更新', icon: 'success' })
-        } catch (e) {
-          uni.showToast({ title: e.message || '更新失败', icon: 'none' })
+          this.modalLoading = true
+          try {
+            const vo = await changeUsername({ newUsername, email })
+            this.applyProfile(vo)
+            this.modalType = ''
+            this.setStatus('success', '用户名已更新，下次登录请使用新用户名')
+            uni.showToast({ title: '用户名已更新', icon: 'success' })
+          } catch (e) {
+            this.setStatus('error', e.message || '修改失败')
+          } finally {
+            this.modalLoading = false
+          }
+          return
         }
+
+        if (this.modalType === 'password') {
+          const newPassword = this.modalForm.newPassword || ''
+          const confirmPassword = this.modalForm.confirmPassword || ''
+          if (newPassword.length < 6 || newPassword.length > 30) {
+            return uni.showToast({ title: '新密码长度需 6-30 位', icon: 'none' })
+          }
+          if (newPassword !== confirmPassword) {
+            return uni.showToast({ title: '两次输入的新密码不一致', icon: 'none' })
+          }
+          this.modalLoading = true
+          try {
+            await changePassword({ email, newPassword, confirmPassword })
+            this.modalType = ''
+            this.setStatus('success', '密码已修改，请牢记新密码')
+            uni.showToast({ title: '密码已修改', icon: 'success' })
+          } catch (e) {
+            this.setStatus('error', e.message || '修改失败')
+          } finally {
+            this.modalLoading = false
+          }
+        }
+      },
+
+      /** 把后端返回的资料写回页面、离线缓存与本地登录态 */
+      applyProfile(vo) {
+        if (!vo) return
+        this.profile = vo
+        if (vo.avatarUrl) this.form.avatarUrl = vo.avatarUrl
+        cacheProfile(vo)
+        const next = updateCurrentUser({
+          username: vo.username,
+          avatarUrl: vo.avatarUrl,
+          emailMasked: vo.emailMasked,
+          emailBound: vo.emailBound,
+          totalTrainDays: vo.totalTrainDays,
+          totalVolumeKg: vo.totalVolumeKg,
+        })
+        uni.$emit && uni.$emit('cloud-user-changed', next)
       },
       /**
        * 退出登录：弹窗确认 → 按模式清理登录态（云开发 cloudLogout / 本地后端 logoutUser）
@@ -622,8 +772,10 @@
 </script>
 
 <style scoped>
+  /* scroll-view 必须有确定高度才能内部滚动；
+     之前只有 min-height，内容变高后页面被撑出屏外且无法滚动 */
   .container {
-    min-height: 100vh;
+    height: 100vh;
     background-color: var(--bg-primary);
     padding: 30px 22px 60px;
     box-sizing: border-box;
@@ -872,5 +1024,106 @@
   }
   .status-icon {
     font-size: 14px;
+  }
+
+  /* ---------- 未绑定邮箱的提示色 ---------- */
+  .email-unbound {
+    color: var(--primary, #379bff);
+  }
+
+  /* ---------- 敏感操作弹层 ---------- */
+  .modal-mask {
+    position: fixed;
+    left: 0;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(0, 0, 0, 0.45);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 999;
+    padding: 0 24px;
+    box-sizing: border-box;
+  }
+
+  .modal-card {
+    width: 100%;
+    max-width: 420px;
+    background: var(--bg-secondary);
+    border-radius: 20px;
+    padding: 22px 20px 18px;
+    box-sizing: border-box;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.18);
+  }
+
+  .modal-title {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .modal-desc {
+    margin-top: 6px;
+    font-size: 12.5px;
+    color: var(--text-muted);
+    line-height: 1.6;
+  }
+
+  /* 密码框 + 常驻小眼睛 */
+  .pwd-field {
+    position: relative;
+  }
+
+  .pwd-input {
+    padding-right: 44px;
+  }
+
+  .pwd-eye {
+    position: absolute;
+    right: 4px;
+    top: 0;
+    height: 100%;
+    width: 40px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 16px;
+    color: var(--text-muted);
+  }
+
+  .pwd-eye:active {
+    opacity: 0.6;
+  }
+
+  .modal-actions {
+    display: flex;
+    gap: 10px;
+    margin-top: 18px;
+  }
+
+  .modal-btn {
+    flex: 1;
+    height: 44px;
+    line-height: 44px;
+    border-radius: 12px;
+    font-size: 14px;
+    border: none;
+    margin: 0;
+  }
+
+  .modal-btn.ghost {
+    background: var(--bg-tertiary);
+    color: var(--text-secondary);
+  }
+
+  .modal-btn.primary {
+    background: linear-gradient(135deg, var(--primary, #379bff), var(--primary-deep, #0048ff));
+    color: #fff;
+    font-weight: 600;
+  }
+
+  .modal-btn[disabled] {
+    opacity: 0.6;
   }
 </style>

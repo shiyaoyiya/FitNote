@@ -31,6 +31,16 @@ public interface NotificationService {
     void notifyTemplateOffline(Long userId, Long templateId, String templateName, String rejectReason);
 
     /**
+     * 后台发布系统公告后，给所有正常状态的用户发一条站内通知（type=4）。
+     * 同一条公告对同一用户只发一次（撤回后重新发布也不会重复推送）。
+     *
+     * @param announcementId 公告 id
+     * @param title          公告标题
+     * @param content        公告正文（超长会截断）
+     */
+    void notifyAnnouncement(Long announcementId, String title, String content);
+
+    /**
      * 查询当前登录用户的通知列表（按 createTime DESC）。
      */
     PageVO<NotificationVO> myNotifications(Long userId, Integer page, Integer size, Integer isRead);
@@ -44,6 +54,16 @@ public interface NotificationService {
      * 全部标记已读。
      */
     void markAllRead(Long userId);
+
+    /**
+     * 按通知类型批量标记已读（如用户打开「系统公告」页后把 type=4 的公告通知全部置为已读）。
+     */
+    void markReadByType(Long userId, Integer type);
+
+    /**
+     * 指定类型的未读数（type=4 即「系统公告」入口的小红点数字）。
+     */
+    long unreadCountByType(Long userId, Integer type);
 
     /**
      * 当前用户未读数量。

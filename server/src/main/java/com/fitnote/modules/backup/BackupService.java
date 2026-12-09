@@ -16,6 +16,15 @@ public interface BackupService {
 
     void delete(Long id);
 
+    /**
+     * 文件体检：分批检查备份物理文件是否仍存在，缺失的记录做逻辑删除。
+     * 从列表分页查询中剥离，避免查询产生磁盘 IO 与删除副作用。
+     *
+     * @param batchSize 单批扫描条数（1~2000）
+     * @return 本次逻辑删除的记录数
+     */
+    int scanMissingFiles(int batchSize);
+
     BackupListVO detail(Long id);
 
     /** 保存用户上传的备份记录（返回 VO） */

@@ -10,8 +10,10 @@ import java.time.LocalDateTime;
 public class UserDetailVO {
     private Long id;
     private String username;
-    private String nickname;
     private String avatarUrl;
+    /** 脱敏邮箱（1*********@qq.com），未绑定为空串 */
+    private String emailMasked;
+    private Boolean emailBound;
     private String phone;
     private Integer gender;
     private LocalDate birthday;

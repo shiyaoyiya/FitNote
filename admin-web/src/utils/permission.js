@@ -1,9 +1,15 @@
 import router from '@/router'
 import { useUserStore } from '@/store/modules/user'
+import { abortAllRequests } from '@/utils/request'
 
 const whiteList = ['/login', '/403', '/404']
 
 router.beforeEach(async (to, from, next) => {
+  // 路由切换时取消上一个页面尚未完成的请求，避免无意义的等待与竞态覆盖
+  if (to.path !== from.path) {
+    abortAllRequests()
+  }
+
   const user = useUserStore()
   const justAdded = user.restoreRoutesIfNeeded()
 

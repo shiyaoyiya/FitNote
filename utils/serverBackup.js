@@ -278,8 +278,7 @@ export function applyBackupToLocal(backupData, mode = 'overwrite') {
 export function registerUser({
   username,
   password,
-  confirmPassword,
-  nickname
+  confirmPassword
 }) {
   return request({
     url: '/api/auth/user/register',
@@ -288,9 +287,34 @@ export function registerUser({
     data: {
       username,
       password,
-      confirmPassword,
-      nickname
+      confirmPassword
     },
+  })
+}
+
+/**
+ * 忘记密码 - 第一步：按用户名查询绑定邮箱的脱敏提示
+ * POST /api/auth/user/forgot-password/precheck → { username, maskedEmail, emailBound }
+ */
+export function forgotPasswordPrecheck(username) {
+  return request({
+    url: '/api/auth/user/forgot-password/precheck',
+    method: 'POST',
+    auth: false,
+    data: { username },
+  })
+}
+
+/**
+ * 忘记密码 - 第二步：用户名 + 完整绑定邮箱 + 新密码，校验通过后保存
+ * POST /api/auth/user/reset-password
+ */
+export function resetPassword({ username, email, newPassword, confirmPassword }) {
+  return request({
+    url: '/api/auth/user/reset-password',
+    method: 'POST',
+    auth: false,
+    data: { username, email, newPassword, confirmPassword },
   })
 }
 
@@ -705,6 +729,8 @@ export default {
   applyBackupToLocal,
   registerUser,
   loginUser,
+  forgotPasswordPrecheck,
+  resetPassword,
   logoutUser,
   isLoggedIn,
   me,

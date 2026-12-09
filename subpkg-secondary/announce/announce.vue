@@ -97,7 +97,8 @@
 
 <script>
   import { useDaySettingsStore } from '@/stores/daySettings.js'
-  import { listAnnounces, getAnnounceDetail } from '@/subpkg-secondary/utils/serverCommunity.js'
+  import { listAnnounces, getAnnounceDetail, markAnnouncementNotificationsRead } from '@/subpkg-secondary/utils/serverCommunity.js'
+  import { isLoggedIn } from '@/utils/serverBackup.js'
   import swipeTabMixin from '../mixins/swipeTabMixin.js'
 
   export default {
@@ -129,6 +130,10 @@
     /** 页面加载：按当前分类拉第一页公告 */
     onLoad() {
       this.fetchList(true)
+      // 打开公告页即视为已读公告：清掉 type=4 的未读，首页头像/我的通知红点随之熄灭
+      if (isLoggedIn()) {
+        markAnnouncementNotificationsRead()
+      }
     },
     /** 每次显示：重新测量 Tab 指示条位置（切换返回后高亮条对齐） */
     onShow() {

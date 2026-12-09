@@ -55,8 +55,19 @@ public class BackupController {
     }
 
     @DeleteMapping("/{id}")
+    @org.springframework.security.access.prepost.PreAuthorize("hasPermission('', 'backup:delete')")
     public Result<?> delete(@PathVariable Long id) {
         backupService.delete(id);
         return Result.ok();
+    }
+
+    /**
+     * 文件体检：检查备份物理文件是否缺失，缺失记录做逻辑删除。
+     * 独立于列表查询，需超级管理员手动触发（也由定时任务低频调用）。
+     */
+    @PostMapping("/scan-missing")
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN')")
+    public Result<Integer> scanMissing(@RequestParam(defaultValue = "500") Integer batchSize) {
+        return Result.ok(backupService.scanMissingFiles(batchSize == null ? 500 : batchSize));
     }
 }

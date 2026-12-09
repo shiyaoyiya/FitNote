@@ -15,87 +15,107 @@
  -->
 <template>
   <div class="page-wrap">
-    <el-page-header @back="$router.back()" :title="$route.meta.title || '管理员列表'" class="glass-page-header" />
-    <el-divider class="glass-divider" />
+    <!-- 工具条：关键词 + 角色 + 状态分段 + 重置 + 新增（吸顶，不是卡片） -->
+    <div class="toolbar">
+      <el-input
+        v-model="query.keyword"
+        placeholder="搜索用户名 / 昵称"
+        clearable
+        class="search-input"
+        :prefix-icon="Search"
+        @input="debouncedSearch"
+        @keyup.enter="handleSearch"
+      />
+      <el-select v-model="query.roleCode" clearable placeholder="全部角色" class="role-select">
+        <el-option label="超级管理员" value="ADMIN" />
+        <el-option label="审核员" value="AUDITOR" />
+      </el-select>
+      <div class="seg">
+        <button
+          v-for="opt in statusOptions"
+          :key="opt.value"
+          type="button"
+          class="seg-btn"
+          :class="{ on: String(query.status ?? 'all') === opt.value }"
+          @click="handleStatus(opt.value)"
+        >{{ opt.label }}</button>
+      </div>
+      <span class="spacer"></span>
+      <el-button :icon="Refresh" @click="handleReset">重置</el-button>
+      <el-button type="primary" :icon="Plus" v-hasPerm="'admin:edit'" @click="openSave()">新增管理员</el-button>
+    </div>
 
-    <!-- 搜索栏：关键词 + 角色 + 状态 三个筛选条件，点搜索回到第 1 页 -->
-    <el-card shadow="never" class="search-bar glass-card">
-      <el-form :inline="true" :model="query" @submit.prevent>
-        <el-form-item label="关键词">
-          <el-input v-model="query.keyword" placeholder="用户名/昵称模糊" clearable style="width:220px" class="glass-input" @keyup.enter="handleSearch" />
-        </el-form-item>
-        <el-form-item label="角色">
-          <el-select v-model="query.roleCode" clearable placeholder="全部" style="width:140px" class="glass-select">
-            <el-option label="超级管理员" value="ADMIN" />
-            <el-option label="审核员" value="AUDITOR" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="状态">
-          <el-select v-model="query.status" clearable placeholder="全部" style="width:110px" class="glass-select">
-            <el-option label="启用" :value="1" />
-            <el-option label="停用" :value="0" />
-          </el-select>
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" :icon="Search" class="glass-btn-primary" @click="handleSearch">搜索</el-button>
-          <el-button :icon="Refresh" class="glass-btn" @click="handleReset">重置</el-button>
-          <el-button type="success" :icon="Plus" v-hasPerm="'admin:edit'" class="glass-btn-success" @click="openSave()">新增管理员</el-button>
-        </el-form-item>
-      </el-form>
-    </el-card>
+    <!-- 列表：8 列宽表改为两行式列表行，角色/状态用文字 + 圆点，操作收进「⋯」菜单 -->
+    <el-card shadow="never" class="list-card">
+      <div class="list-head">
+        <div>账号</div>
+        <div>角色</div>
+        <div>状态</div>
+        <div>最近登录</div>
+        <div>创建时间</div>
+        <div></div>
+      </div>
 
-    <!-- 管理员表格：角色/状态用 el-tag 着色；操作列固定右侧，内置 admin 账号隐藏停/删按钮 -->
-    <el-card shadow="never" class="table-card glass-card glass-loading">
-      <el-table v-loading="loading" :data="tableData" border stripe style="width:100%" class="glass-table" scrollbar-always-on>
-        <el-table-column prop="id" label="ID" width="70" />
-        <el-table-column prop="username" label="用户名" width="160" />
-        <el-table-column prop="nickname" label="昵称" width="150" />
-        <el-table-column label="角色" width="140">
-          <template #default="{ row }">
-            <el-tag v-if="row.roleCode === 'ADMIN'" type="danger" class="glass-tag">{{ row.roleText || '超级管理员' }}</el-tag>
-            <el-tag v-else type="warning" class="glass-tag">{{ row.roleText || '审核员' }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="状态" width="100">
-          <template #default="{ row }">
-            <el-tag v-if="row.status === 1" type="success" class="glass-tag">启用</el-tag>
-            <el-tag v-else type="info" class="glass-tag">停用</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="最近登录" width="160">
-          <template #default="{ row }">{{ row.lastLoginTime ? formatTime(row.lastLoginTime) : '从未' }}</template>
-        </el-table-column>
-        <el-table-column label="创建时间" width="160">
-          <template #default="{ row }">{{ formatTime(row.createTime) }}</template>
-        </el-table-column>
-        <el-table-column label="操作" width="320" fixed="right">
-          <template #default="{ row }">
-            <el-button link size="small" type="primary" v-hasPerm="'admin:edit'" @click="openSave(row)">编辑</el-button>
-            <el-button link size="small" type="warning" v-hasPerm="'admin:edit'" @click="openResetPwd(row)">重置密码</el-button>
-            <el-button
-              v-if="row.username !== 'admin'"
-              link size="small"
-              v-hasPerm="'admin:edit'"
-              @click="handleToggleStatus(row)"
-            >{{ row.status === 1 ? '停用' : '启用' }}</el-button>
-            <el-button
-              v-if="row.username !== 'admin'"
-              link size="small" type="danger"
-              v-hasPerm="'admin:edit'"
-              @click="handleDelete(row)"
-            >删除</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
+      <div v-loading="loading" class="list-body">
+        <div v-if="!tableData.length && !loading" class="empty">没有匹配的管理员</div>
 
-      <div class="pager glass-pagination">
+        <div v-for="row in tableData" :key="row.id" class="row">
+          <div class="who">
+            <div class="avatar">{{ (row.username || 'A').charAt(0).toUpperCase() }}</div>
+            <div class="who-text">
+              <div class="t1">{{ row.username }}</div>
+              <div class="t2">{{ row.nickname || '—' }} · ID {{ row.id }}</div>
+            </div>
+          </div>
+
+          <div class="meta">
+            <span class="role" :class="row.roleCode === 'ADMIN' ? 'admin' : ''">
+              {{ row.roleText || (row.roleCode === 'ADMIN' ? '超级管理员' : '审核员') }}
+            </span>
+          </div>
+
+          <div>
+            <span class="dot" :class="row.status === 1 ? 'ok' : 'no'">
+              <i></i>{{ row.status === 1 ? '启用' : '停用' }}
+            </span>
+          </div>
+
+          <div class="meta num">{{ row.lastLoginTime ? formatTime(row.lastLoginTime) : '从未登录' }}</div>
+          <div class="meta num">{{ formatTime(row.createTime) }}</div>
+
+          <!-- 操作收进下拉菜单：编辑 / 重置密码 / 启停用 / 删除，内置 admin 账号隐藏停用与删除 -->
+          <div class="right">
+            <el-dropdown trigger="click" @command="cmd => handleCommand(cmd, row)">
+              <button class="more" type="button">⋯</button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="edit" v-hasPerm="'admin:edit'">编辑</el-dropdown-item>
+                  <el-dropdown-item command="pwd" v-hasPerm="'admin:edit'">重置密码</el-dropdown-item>
+                  <el-dropdown-item
+                    v-if="row.username !== 'admin'"
+                    command="toggle"
+                    v-hasPerm="'admin:edit'"
+                  >{{ row.status === 1 ? '停用' : '启用' }}</el-dropdown-item>
+                  <el-dropdown-item
+                    v-if="row.username !== 'admin'"
+                    command="delete"
+                    divided
+                    v-hasPerm="'admin:edit'"
+                  >删除</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+          </div>
+        </div>
+      </div>
+
+      <div class="pager">
         <el-pagination
           v-model:current-page="query.page"
           v-model:page-size="query.size"
           :total="total"
           :page-sizes="[10, 20, 50, 100]"
           layout="total, sizes, prev, pager, next, jumper"
-          background
           @size-change="handleSearch"
           @current-change="fetchList"
         />
@@ -154,7 +174,7 @@
 
 <script setup>
 import { reactive, ref, onMounted } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { debounce } from '@/utils/debounce'
 import { Search, Refresh, Plus } from '@element-plus/icons-vue'
 // 管理员 CRUD 接口：列表/保存/重置密码/启停用/删除（@/api/admin.js）
 import {
@@ -219,6 +239,28 @@ async function fetchList() {
 
 /** 搜索：回到第 1 页再拉数据；size-change 触发时也是回到第 1 页 */
 function handleSearch() { query.page = 1; fetchList() }
+
+// 状态分段：'all' 是界面态，查询时换回 null
+const statusOptions = [
+  { label: '全部', value: 'all' },
+  { label: '启用', value: '1' },
+  { label: '停用', value: '0' }
+]
+
+function handleStatus(value) {
+  query.status = value === 'all' ? null : Number(value)
+  handleSearch()
+}
+
+/** 操作菜单分发：把「⋯」下拉里的命令映射到原来的四个处理函数 */
+function handleCommand(cmd, row) {
+  if (cmd === 'edit') openSave(row)
+  else if (cmd === 'pwd') openResetPwd(row)
+  else if (cmd === 'toggle') handleToggleStatus(row)
+  else if (cmd === 'delete') handleDelete(row)
+}
+/** 输入即搜：300ms 防抖，避免每敲一个字符就打一次接口 */
+const debouncedSearch = debounce(handleSearch, 300)
 /** 重置：清空筛选条件后重新拉取 */
 function handleReset() {
   Object.assign(query, { page: 1, size: 10, keyword: '', roleCode: '', status: null })
@@ -314,7 +356,160 @@ onMounted(fetchList)
 </script>
 
 <style scoped>
-.page-wrap { padding: 16px; }
-.search-bar { margin-bottom: 12px; }
-.table-card .pager { margin-top: 16px; text-align: right; }
+/* ---------- 工具条 ---------- */
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  padding: 2px 0 12px;
+}
+
+.search-input { flex: 1; max-width: 360px; }
+.role-select { width: 150px; }
+.spacer { flex: 1; }
+
+.seg {
+  display: inline-flex;
+  padding: 2px;
+  background: rgba(16, 24, 40, .05);
+  border-radius: var(--radius-sm);
+}
+
+.seg-btn {
+  height: 30px;
+  padding: 0 12px;
+  border: none;
+  background: transparent;
+  border-radius: 4px;
+  color: var(--text-2);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background .15s, color .15s;
+}
+
+.seg-btn:hover { color: var(--text); }
+
+.seg-btn.on {
+  background: var(--surface-solid);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .08);
+}
+
+/* ---------- 列表 ---------- */
+.list-card { overflow: hidden; }
+.list-card :deep(.el-card__body) { padding: 0; }
+
+.list-head,
+.row {
+  display: grid;
+  grid-template-columns: minmax(200px, 2fr) 140px 100px 180px 180px 48px;
+  align-items: center;
+  gap: 16px;
+  padding: 0 18px;
+}
+
+.list-head {
+  height: 38px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .3px;
+  color: var(--text-3);
+  border-bottom: 1px solid var(--line-solid);
+}
+
+.row {
+  min-height: 62px;
+  padding-top: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(16, 24, 40, .05);
+}
+
+.row:last-child { border-bottom: none; }
+.row:hover { background: var(--accent-soft); }
+
+.who { display: flex; align-items: center; gap: 12px; min-width: 0; }
+
+.avatar {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+  font-weight: 650;
+  font-size: 13px;
+}
+
+.who-text { min-width: 0; }
+.t1, .t2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.t1 { font-weight: 600; color: var(--text); }
+.t2 { font-size: 12.5px; color: var(--text-3); }
+
+.meta {
+  font-size: 13px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.num { font-variant-numeric: tabular-nums; }
+
+/* 角色：超管用强调色，审核员用常规灰，不再用彩色标签 */
+.role { color: var(--text-2); font-size: 13px; }
+.role.admin { color: var(--accent); font-weight: 600; }
+
+.dot { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--text-2); }
+.dot i { width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); flex: none; }
+.dot.ok i { background: var(--ok); }
+.dot.no i { background: var(--danger); }
+
+.right { text-align: right; }
+
+.more {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-3);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.more:hover { background: var(--surface-2); color: var(--text); }
+
+.empty {
+  padding: 48px 0;
+  text-align: center;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.pager {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  padding: 12px 18px;
+  border-top: 1px solid var(--line-solid);
+}
+
+@media (max-width: 1100px) {
+  .list-head, .row {
+    grid-template-columns: minmax(180px, 2fr) 100px 160px 48px;
+  }
+  .list-head > :nth-child(2),
+  .row > :nth-child(2),
+  .list-head > :nth-child(5),
+  .row > :nth-child(5) {
+    display: none;
+  }
+}
 </style>

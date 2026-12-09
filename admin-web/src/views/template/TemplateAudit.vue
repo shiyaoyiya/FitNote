@@ -5,7 +5,7 @@
  *       权限标识 template:audit）
  * 职责：审核 C 端用户分享上来的训练模板——
  *       顶部 Tab 按审核状态筛选（全部/待审核/已通过/已驳回）；
- *       列表里对待审核模板执行"通过"或"驳回"（驳回必填不少于10字原因）；
+ *       列表里对待审核模板执行"通过"或"驳回"（驳回必填原因，不限字数）；
  *       "查看详情"弹窗完整预览模板封面、统计、标签、动作清单与原始 JSON 数据。
  * 审核状态机：0 待审核 --通过--> 1 已通过（进入广场对用户可见）
  *                       \--驳回--> 2 已驳回（带 rejectReason，用户可在 C 端看到原因）
@@ -17,59 +17,88 @@
  -->
 <template>
   <div class="page-wrap">
-    <!-- 顶部状态 Tab：切换即按 status 重新拉列表（all 不传 status 参数=全部） -->
-    <el-tabs v-model="activeTab" @tab-change="handleTabChange" class="glass-tabs">
-      <el-tab-pane label="全部" name="all" />
-      <el-tab-pane label="待审核" name="0" />
-      <el-tab-pane label="已通过" name="1" />
-      <el-tab-pane label="已驳回" name="2" />
-    </el-tabs>
+    <!-- 工具条：状态分段（全部/待审核/已通过/已驳回），切换即按 status 重新拉列表 -->
+    <div class="toolbar">
+      <div class="seg">
+        <button
+          v-for="opt in statusOptions"
+          :key="opt.value"
+          type="button"
+          class="seg-btn"
+          :class="{ on: activeTab === opt.value }"
+          @click="handleTabChange(opt.value)"
+        >{{ opt.label }}</button>
+      </div>
+      <span class="spacer"></span>
+      <span class="hint">待审核的模板可点右侧按钮直接通过或驳回</span>
+    </div>
 
-    <el-card shadow="never" class="table-card glass-card glass-loading">
-      <el-table v-loading="loading" :data="tableData" border stripe style="width: 100%" class="glass-table" scrollbar-always-on>
-        <el-table-column prop="id" label="ID" width="70" />
-        <el-table-column prop="name" label="名称" min-width="160" show-overflow-tooltip />
-        <el-table-column prop="userName" label="分享人" width="120" show-overflow-tooltip />
-        <el-table-column label="状态" width="100">
-          <template #default="{ row }">
-            <el-tag :type="statusTagType(row.status)" class="glass-tag">{{ statusText(row.status) }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="actionCount" label="动作数" width="90" />
-        <el-table-column label="创建时间" width="160">
-          <template #default="{ row }">{{ formatTime(row.createTime) }}</template>
-        </el-table-column>
-        <el-table-column label="操作" width="240" fixed="right">
-          <template #default="{ row }">
-            <el-button v-hasPerm="'template:audit'" type="primary" link size="small" @click="openDetail(row)">查看详情</el-button>
-            <el-button
-              v-hasPerm="'template:audit'"
-              v-if="row.status === 0"
-              type="success"
-              link
-              size="small"
-              @click="handlePass(row)"
-            >通过</el-button>
-            <el-button
-              v-hasPerm="'template:audit'"
-              v-if="row.status === 0"
-              type="danger"
-              link
-              size="small"
-              @click="openReject(row)"
-            >驳回</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
+    <el-card shadow="never" class="list-card">
+      <div class="list-head">
+        <div>模板</div>
+        <div>状态</div>
+        <div class="right">动作数</div>
+        <div>提交时间</div>
+        <div></div>
+      </div>
 
-      <div class="pager glass-pagination">
+      <div v-loading="loading" class="list-body">
+        <div v-if="!tableData.length && !loading" class="empty">没有匹配的模板</div>
+
+        <div
+          v-for="row in tableData"
+          :key="row.id"
+          class="row clickable"
+          @click="openDetail(row)"
+        >
+          <div class="who">
+            <div class="cover" :style="{ background: row.coverColor || '#379bff' }"></div>
+            <div class="who-text">
+              <div class="t1">{{ row.name || '—' }}</div>
+              <div class="t2">分享人 {{ row.userName || '—' }} · #{{ row.id }}</div>
+            </div>
+          </div>
+
+          <div>
+            <span class="dot" :class="statusClass(row.status)">
+              <i></i>{{ statusText(row.status) }}
+            </span>
+          </div>
+
+          <div class="right num meta">{{ row.actionCount ?? 0 }}</div>
+          <div class="meta num">{{ formatTime(row.createTime) }}</div>
+
+          <div class="right" @click.stop>
+            <el-dropdown trigger="click" @command="cmd => handleCommand(cmd, row)">
+              <button class="more" type="button">⋯</button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="detail">查看详情</el-dropdown-item>
+                  <el-dropdown-item
+                    v-if="row.status === 0"
+                    command="pass"
+                    v-hasPerm="'template:audit'"
+                  >通过</el-dropdown-item>
+                  <el-dropdown-item
+                    v-if="row.status === 0"
+                    command="reject"
+                    divided
+                    v-hasPerm="'template:audit'"
+                  >驳回</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+          </div>
+        </div>
+      </div>
+
+      <div class="pager">
         <el-pagination
           v-model:current-page="query.page"
           v-model:page-size="query.size"
           :total="total"
           :page-sizes="[10, 20, 50, 100]"
           layout="total, sizes, prev, pager, next, jumper"
-          background
           @size-change="handleSearch"
           @current-change="fetchList"
         />
@@ -172,9 +201,7 @@
             v-model="rejectForm.rejectReason"
             type="textarea"
             :rows="4"
-            maxlength="200"
-            show-word-limit
-            placeholder="请填写驳回原因，不少于10字"
+            placeholder="请填写驳回原因（用户端会展示该原因）"
             class="glass-input"
           />
         </el-form-item>
@@ -189,7 +216,6 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
 import { getAuditList, getAuditDetail, auditTemplate } from '@/api/template'
 // 接口汇总（api/template.js 封装）：
 //   GET  /admin/template/audit/page   审核分页（status 筛选：undefined=全部,0待审,1通过,2驳回）
@@ -254,11 +280,10 @@ const rejectVisible = ref(false)
 const rejectFormRef = ref(null)
 const submitting = ref(false)
 const rejectForm = reactive({ id: null, rejectReason: '' })
-// 驳回原因必填且不少于10字（与后端校验一致，用户端会展示该原因）
+// 驳回原因必填（与后端校验一致，用户端会展示该原因）；字数不设限制
 const rejectRules = {
   rejectReason: [
-    { required: true, message: '驳回原因必填', trigger: 'blur' },
-    { min: 10, message: '驳回原因不少于10字', trigger: 'blur' }
+    { required: true, whitespace: true, message: '驳回原因必填', trigger: 'blur' }
   ]
 }
 
@@ -274,7 +299,30 @@ function statusTagType(s) {
   if (s === 0) return 'warning'
   if (s === 1) return 'success'
   if (s === 2) return 'danger'
-  return 'default'
+  return 'info'
+}
+
+/** 状态分段选项：value 与 activeTab 一致（all 不传 status） */
+const statusOptions = [
+  { label: '全部', value: 'all' },
+  { label: '待审核', value: '0' },
+  { label: '已通过', value: '1' },
+  { label: '已驳回', value: '2' }
+]
+
+/** 列表行的状态圆点配色：待审核用强调色，通过绿，驳回红 */
+function statusClass(s) {
+  if (s === 0) return 'busy'
+  if (s === 1) return 'ok'
+  if (s === 2) return 'no'
+  return ''
+}
+
+/** 操作菜单分发：把「⋯」下拉里的命令映射到原来的处理函数 */
+function handleCommand(cmd, row) {
+  if (cmd === 'detail') openDetail(row)
+  else if (cmd === 'pass') handlePass(row)
+  else if (cmd === 'reject') openReject(row)
 }
 
 /** 时间字符串截取到分钟 */
@@ -282,8 +330,9 @@ function formatTime(t) {
   return t?.replace('T', ' ').slice(0, 16) || '-'
 }
 
-/** 切换状态 Tab：all 不传 status，其余转成数字；回到第 1 页重新拉列表 */
+/** 切换状态分段：all 不传 status，其余转成数字；回到第 1 页重新拉列表 */
 function handleTabChange(name) {
+  activeTab.value = name
   query.status = name === 'all' ? undefined : Number(name)
   query.page = 1
   fetchList()
@@ -364,12 +413,140 @@ onMounted(fetchList)
 </script>
 
 <style scoped>
-.page-wrap { padding: 16px; }
-.table-card :deep(.el-card__body) { padding: 16px; }
+/* ---------- 工具条 ---------- */
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  padding: 2px 0 12px;
+}
+
+.spacer { flex: 1; }
+.hint { font-size: 12.5px; color: var(--text-3); }
+
+.seg {
+  display: inline-flex;
+  padding: 2px;
+  background: rgba(16, 24, 40, .05);
+  border-radius: var(--radius-sm);
+}
+
+.seg-btn {
+  height: 30px;
+  padding: 0 12px;
+  border: none;
+  background: transparent;
+  border-radius: 4px;
+  color: var(--text-2);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background .15s, color .15s;
+}
+
+.seg-btn:hover { color: var(--text); }
+
+.seg-btn.on {
+  background: var(--surface-solid);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .08);
+}
+
+/* ---------- 列表 ---------- */
+.list-card { overflow: hidden; }
+.list-card :deep(.el-card__body) { padding: 0; }
+
+.list-head,
+.row {
+  display: grid;
+  grid-template-columns: minmax(240px, 2.4fr) 120px 90px 170px 48px;
+  align-items: center;
+  gap: 16px;
+  padding: 0 18px;
+}
+
+.list-head {
+  height: 38px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .3px;
+  color: var(--text-3);
+  border-bottom: 1px solid var(--line-solid);
+}
+
+.row {
+  min-height: 62px;
+  padding-top: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(16, 24, 40, .05);
+}
+
+.row:last-child { border-bottom: none; }
+.row.clickable { cursor: pointer; }
+.row:hover { background: var(--accent-soft); }
+
+.who { display: flex; align-items: center; gap: 12px; min-width: 0; }
+
+/* 模板封面色块：用模板自带 coverColor 做视觉锚点 */
+.cover {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 8px;
+}
+
+.who-text { min-width: 0; }
+.t1, .t2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.t1 { font-weight: 600; color: var(--text); }
+.t2 { font-size: 12.5px; color: var(--text-3); }
+
+.meta {
+  font-size: 13px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.num { font-variant-numeric: tabular-nums; }
+.right { text-align: right; }
+
+.dot { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--text-2); }
+.dot i { width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); flex: none; }
+.dot.ok i { background: var(--ok); }
+.dot.no i { background: var(--danger); }
+.dot.busy i { background: var(--accent); }
+
+.more {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-3);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.more:hover { background: var(--surface-2); color: var(--text); }
+
+.empty {
+  padding: 48px 0;
+  text-align: center;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
 .pager {
-  margin-top: 16px;
   display: flex;
   justify-content: flex-end;
+  align-items: center;
+  padding: 12px 18px;
+  border-top: 1px solid var(--line-solid);
 }
 
 /* —— 详情弹窗 —— */

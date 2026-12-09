@@ -9,18 +9,19 @@ import com.fitnote.modules.user.UserService;
 import com.fitnote.support.AsyncTaskSupport;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
+import java.sql.Date;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -30,6 +31,14 @@ public class DashboardServiceImpl implements DashboardService {
     private final SysUserMapper userMapper;
     private final UserService userService;
     private final AsyncTaskSupport asyncTaskSupport;
+
+    /**
+     * 是否在「进程内第一次访问 Dashboard」时自动触发全用户统计重算。
+     * 默认关闭：该任务会遍历所有用户并逐个读取/解析备份 JSON 文件，IO 极重，
+     * 触发期间会明显拖慢后台所有请求。需要时由管理端显式调用刷新接口。
+     */
+    @Value("${fitnote.stats.auto-refresh-on-first-dashboard:false}")
+    private boolean autoRefreshOnFirstDashboard;
 
     /** 兜底刷新只触发一次（进程生命周期内） */
     private final AtomicBoolean fallbackTriggered = new AtomicBoolean(false);
@@ -44,18 +53,13 @@ public class DashboardServiceImpl implements DashboardService {
         Long todayActive = userMapper.selectCount(new LambdaQueryWrapper<SysUser>()
                 .ge(SysUser::getLastActiveTime, startOfToday));
 
-        List<SysUser> all = userMapper.selectList(null);
-        BigDecimal totalVolume = all == null ? BigDecimal.ZERO : all.stream()
-                .map(u -> u.getTotalVolumeKg() == null ? BigDecimal.ZERO : u.getTotalVolumeKg())
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        // 累计容量：SQL SUM，不再把整张 sys_user 表读进 JVM
+        BigDecimal totalVolume = userMapper.sumTotalVolumeKg();
+        if (totalVolume == null) totalVolume = BigDecimal.ZERO;
 
-        // 兜底：进程生命周期内第一次访问 Dashboard 时，异步触发一次全用户权威重算。
-        // 无论当前 totalVolume 是否为 0 都执行，保证：
-        //   1. 上线新逻辑（如方案 B 按注册日期过滤）后首次访问即可生效；
-        //   2. 历史 DB 中 totalVolume=0 的冷用户也能被重新计算出来。
-        // 刷新是低频幂等操作，AsyncTaskSupport 独立 Bean 走 @Async 不影响响应。
-        if (fallbackTriggered.compareAndSet(false, true) && all != null && !all.isEmpty()) {
-            log.info("Dashboard 1st-request fallback: triggering async refreshAllTrainStatsFromLatestBackup for {} users", all.size());
+        // 可选兜底：仅当显式开启时，才在首次访问时异步触发一次全用户权威重算
+        if (autoRefreshOnFirstDashboard && fallbackTriggered.compareAndSet(false, true)) {
+            log.info("Dashboard 1st-request fallback enabled: triggering async refreshAllTrainStatsFromLatestBackup");
             asyncTaskSupport.refreshAllTrainStatsFromLatestBackup();
         }
 
@@ -71,38 +75,49 @@ public class DashboardServiceImpl implements DashboardService {
     public List<TrendVO> newUsers7Days() {
         LocalDate today = LocalDate.now();
         LocalDate start = today.minusDays(6);
-        LocalDateTime startDateTime = start.atStartOfDay();
-
-        List<SysUser> list = userMapper.selectList(new LambdaQueryWrapper<SysUser>()
-                .ge(SysUser::getRegisterTime, startDateTime));
-
-        Map<LocalDate, Long> grouped = list.stream()
-                .filter(u -> u.getRegisterTime() != null)
-                .collect(Collectors.groupingBy(
-                        u -> u.getRegisterTime().toLocalDate(),
-                        Collectors.counting()
-                ));
-
-        return buildTrend(start, today, grouped);
+        return buildTrend(start, today, toDayCountMap(userMapper.countRegisterByDay(start.atStartOfDay())));
     }
 
     @Override
     public List<TrendVO> activeUsers7Days() {
         LocalDate today = LocalDate.now();
         LocalDate start = today.minusDays(6);
-        LocalDateTime startDateTime = start.atStartOfDay();
+        return buildTrend(start, today, toDayCountMap(userMapper.countActiveByDay(start.atStartOfDay())));
+    }
 
-        List<SysUser> list = userMapper.selectList(new LambdaQueryWrapper<SysUser>()
-                .ge(SysUser::getLastActiveTime, startDateTime));
-
-        Map<LocalDate, Long> grouped = list.stream()
-                .filter(u -> u.getLastActiveTime() != null)
-                .collect(Collectors.groupingBy(
-                        u -> u.getLastActiveTime().toLocalDate(),
-                        Collectors.counting()
-                ));
-
-        return buildTrend(start, today, grouped);
+    /** 把 SQL GROUP BY 的结果行（d=日期, c=数量）转成 日期→数量 映射 */
+    private Map<LocalDate, Long> toDayCountMap(List<Map<String, Object>> rows) {
+        Map<LocalDate, Long> grouped = new HashMap<>();
+        if (rows == null) return grouped;
+        for (Map<String, Object> row : rows) {
+            Object d = row.get("d");
+            Object c = row.get("c");
+            LocalDate day = null;
+            if (d instanceof Date) {
+                day = ((Date) d).toLocalDate();
+            } else if (d instanceof LocalDate) {
+                day = (LocalDate) d;
+            } else if (d != null) {
+                try {
+                    day = LocalDate.parse(String.valueOf(d).trim().substring(0, 10));
+                } catch (Exception ignore) {
+                    continue;
+                }
+            }
+            if (day == null) continue;
+            long count = 0L;
+            if (c instanceof Number) {
+                count = ((Number) c).longValue();
+            } else if (c != null) {
+                try {
+                    count = Long.parseLong(String.valueOf(c).trim());
+                } catch (Exception ignore) {
+                    // 保持 0
+                }
+            }
+            grouped.put(day, count);
+        }
+        return grouped;
     }
 
     private List<TrendVO> buildTrend(LocalDate start, LocalDate end, Map<LocalDate, Long> grouped) {

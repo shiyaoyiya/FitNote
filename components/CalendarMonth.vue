@@ -6,6 +6,8 @@
         <view class="more-btn glass-panel" @click="$emit('open-more-menu')">
           <image v-if="userAvatar" class="more-btn-avatar" :src="userAvatar" mode="aspectFill" />
           <text v-else class="more-dots">⋮</text>
+          <!-- 未读通知小红点：站内通知 / 系统公告都会计入未读数 -->
+          <view v-if="hasUnread" class="more-dot"></view>
         </view>
       </view>
     </view>
@@ -110,6 +112,11 @@
       userAvatar: {
         type: String,
         default: ''
+      },
+      /** 是否有未读通知（右上角头像上的小红点） */
+      hasUnread: {
+        type: Boolean,
+        default: false
       }
     },
     emits: ['date-click', 'date-longpress', 'go-to-year-page', 'open-anniv-popup', 'toggle-train-btn',
@@ -274,6 +281,7 @@
   }
 
   .more-btn {
+    position: relative;
     width: 36px;
     height: 36px;
     display: flex;
@@ -281,6 +289,19 @@
     align-items: center;
     background: rgba(128, 128, 128, 0.1);
     border-radius: 50%;
+  }
+
+  /* 未读通知小红点（贴在头像右上角，白圈保证深浅色都看得清） */
+  .more-dot {
+    position: absolute;
+    top: -1px;
+    right: -1px;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--danger, #ff5a5d);
+    border: 1.5px solid rgba(255, 255, 255, 0.9);
+    box-sizing: border-box;
   }
 
   .calendar-month.light .more-btn {

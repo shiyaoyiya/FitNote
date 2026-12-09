@@ -39,18 +39,21 @@ public class AdminTemplateController {
     }
 
     @PutMapping("/audit/{id}")
+    @org.springframework.security.access.prepost.PreAuthorize("hasPermission('', 'template:audit')")
     public Result<?> audit(@PathVariable Long id, @Valid @RequestBody AuditDTO dto) {
         auditService.audit(id, dto, currentUser().getId());
         return Result.ok();
     }
 
     @PutMapping("/square/{id}/official")
+    @org.springframework.security.access.prepost.PreAuthorize("hasPermission('', 'template:official')")
     public Result<?> setOfficial(@PathVariable Long id, @Valid @RequestBody OfficialDTO dto) {
         sharedTemplateService.setOfficial(id, dto);
         return Result.ok();
     }
 
     @DeleteMapping("/square/{id}")
+    @org.springframework.security.access.prepost.PreAuthorize("hasPermission('', 'template:square')")
     public Result<?> deleteSquare(@PathVariable Long id) {
         sharedTemplateService.deleteSquare(id);
         return Result.ok();
@@ -63,6 +66,7 @@ public class AdminTemplateController {
      *   - 下架作用于 status=1 已上架模板，并写入下架原因（rejectReason）。
      */
     @PutMapping("/square/{id}/offline")
+    @org.springframework.security.access.prepost.PreAuthorize("hasPermission('', 'template:square')")
     public Result<?> offlineSquare(@PathVariable Long id, @Valid @RequestBody OfflineDTO dto) {
         sharedTemplateService.offline(id, dto.getRejectReason().trim(), currentUser().getId());
         return Result.ok();

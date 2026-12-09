@@ -53,9 +53,15 @@ public class SharedTemplateServiceImpl implements SharedTemplateService {
                     "SELECT template_id FROM template_tag_rel WHERE tag_id = " + query.getTagId());
         }
         if ("hot".equalsIgnoreCase(query.getSort())) {
-            wrapper.orderByDesc(SharedTemplate::getDownloadCount);
+            // 热门：下载量优先，同量级再按后台配置的权重、最后按时间兜底
+            wrapper.orderByDesc(SharedTemplate::getDownloadCount)
+                    .orderByDesc(SharedTemplate::getSortWeight)
+                    .orderByDesc(SharedTemplate::getCreateTime);
         } else {
-            wrapper.orderByDesc(SharedTemplate::getCreateTime);
+            // 默认（最新）：后台「模板广场 - 权重」优先，权重相同再按上架时间倒序。
+            // 之前只按 createTime 排，管理员改权重在 C 端完全没有效果。
+            wrapper.orderByDesc(SharedTemplate::getSortWeight)
+                    .orderByDesc(SharedTemplate::getCreateTime);
         }
 
         Page<SharedTemplate> p = new Page<>(page, size);

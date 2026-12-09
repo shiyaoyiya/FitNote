@@ -27,7 +27,7 @@ public interface SharedTemplateService {
      * 与审核接口区别：审核作用于 status=0 待审核模板，下架作用于 status=1 已上架模板。
      *
      * @param id           模板 ID
-     * @param rejectReason 下架原因（不少于 10 字）
+     * @param rejectReason 下架原因（必填，不限字数）
      * @param adminId      操作管理员 ID
      */
     void offline(Long id, String rejectReason, Long adminId);

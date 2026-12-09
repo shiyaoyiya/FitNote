@@ -15,6 +15,12 @@ public interface UserService {
 
     void unban(Long userId);
 
+    /**
+     * 删除用户（逻辑删除：sys_user.deleted=1，列表与登录都不再可见，底层数据保留可恢复）。
+     * 主要用于清理测试账号。
+     */
+    void deleteUser(Long userId);
+
     UserDetailVO detail(Long userId);
 
     long countTodayNew();

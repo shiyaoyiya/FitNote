@@ -1,25 +1,25 @@
-import request from '@/utils/request'
+import request, { cachedGet } from '@/utils/request'
 
 export function getBackupList(params) {
-  return request({ url: '/admin/backup/list', method: 'get', params })
+  return cachedGet('/admin/backup/list', { params }, 3000)
 }
 
 export function getBackupDetail(id) {
-  return request({ url: `/admin/backup/${id}`, method: 'get' })
+  return cachedGet(`/admin/backup/${id}`, {}, 5000)
 }
 
 export function deleteBackup(id) {
   return request({ url: `/admin/backup/${id}`, method: 'delete' })
 }
 
-/** 获取备份完整预览数据（概览、模板、训练数据、动作、纪念日） */
+/** 获取备份完整预览数据（概览、模板、训练数据、动作、纪念日）—— 服务端已有解析缓存，前端再缓存 30 秒 */
 export function getBackupPreview(id) {
-  return request({ url: `/admin/backup/${id}/preview`, method: 'get' })
+  return cachedGet(`/admin/backup/${id}/preview`, {}, 30000)
 }
 
 /** 获取备份中的模板列表（用于在线预览） */
 export function getBackupTemplates(id) {
-  return request({ url: `/admin/backup/${id}/templates`, method: 'get' })
+  return cachedGet(`/admin/backup/${id}/templates`, {}, 30000)
 }
 
 /** 导出备份中的模板为 JSON 格式（兼容备份导入格式） */

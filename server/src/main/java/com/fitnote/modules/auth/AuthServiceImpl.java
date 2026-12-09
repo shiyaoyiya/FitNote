@@ -56,17 +56,18 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @Transactional
     public UserLoginVO register(RegisterDTO dto) {
-        // 用户名唯一
-        Long cnt = userMapper.selectCount(new LambdaQueryWrapper<SysUser>().eq(SysUser::getUsername, dto.getUsername()));
+        // 用户名唯一（用户名即登录账号）
+        String username = dto.getUsername().trim();
+        Long cnt = userMapper.selectCount(new LambdaQueryWrapper<SysUser>().eq(SysUser::getUsername, username));
         if (cnt != null && cnt > 0) throw new BusinessException(ResultCode.CONFLICT, "用户名已存在");
         if (dto.getPhone() != null && !dto.getPhone().isEmpty()) {
             Long pcnt = userMapper.selectCount(new LambdaQueryWrapper<SysUser>().eq(SysUser::getPhone, dto.getPhone()));
             if (pcnt != null && pcnt > 0) throw new BusinessException(ResultCode.CONFLICT, "手机号已绑定");
         }
         SysUser u = new SysUser();
-        u.setUsername(dto.getUsername());
+        u.setUsername(username);
         u.setPassword(encoder.encode(dto.getPassword()));
-        u.setNickname(dto.getNickname() == null || dto.getNickname().isEmpty() ? dto.getUsername() : dto.getNickname());
+        // 昵称字段已废弃：展示统一使用用户名，不再单独写入
         u.setPhone(dto.getPhone());
         u.setStatus(1);
         u.setGender(0);
@@ -84,7 +85,7 @@ public class AuthServiceImpl implements AuthService {
 
     @Override
     public UserLoginVO userLogin(UserLoginDTO dto) {
-        SysUser u = userMapper.selectOne(new LambdaQueryWrapper<SysUser>().eq(SysUser::getUsername, dto.getUsername()));
+        SysUser u = findByUsername(dto.getUsername());
         if (u == null) throw new BusinessException(ResultCode.UNAUTHORIZED, "用户名或密码错误");
         if (u.getStatus() != 1) throw new BusinessException(ResultCode.FORBIDDEN, "账号已被封禁");
         if (!encoder.matches(dto.getPassword(), u.getPassword())) throw new BusinessException(ResultCode.UNAUTHORIZED, "用户名或密码错误");
@@ -218,8 +219,42 @@ public class AuthServiceImpl implements AuthService {
         userMapper.updateById(user);
     }
 
-    private String getOpenidFromWechat(String code) {
-        String url = String.format(
+    // ========= 忘记密码 =========
+
+    @Override
+    public ForgotPasswordHintVO precheckForgotPassword(ForgotPasswordPrecheckDTO dto) {
+        SysUser u = findByUsername(dto.getUsername());
+        if (u == null) throw new BusinessException(ResultCode.NOT_FOUND, "用户名不存在");
+        if (u.getStatus() != null && u.getStatus() != 1) throw new BusinessException(ResultCode.FORBIDDEN, "账号已被封禁");
+        boolean bound = !com.fitnote.common.EmailUtils.isBlank(u.getEmail());
+        return new ForgotPasswordHintVO(u.getUsername(), com.fitnote.common.EmailUtils.mask(u.getEmail()), bound);
+    }
+
+    @Override
+    @Transactional
+    public void resetPassword(ResetPasswordDTO dto) {
+        SysUser u = findByUsername(dto.getUsername());
+        if (u == null) throw new BusinessException(ResultCode.NOT_FOUND, "用户名不存在");
+        if (u.getStatus() != null && u.getStatus() != 1) throw new BusinessException(ResultCode.FORBIDDEN, "账号已被封禁");
+        if (com.fitnote.common.EmailUtils.isBlank(u.getEmail())) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "该账号未绑定邮箱，无法自助找回密码");
+        }
+        // 只有输入完整且与绑定邮箱一致的地址才允许保存新密码
+        if (!com.fitnote.common.EmailUtils.matches(dto.getEmail(), u.getEmail())) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "邮箱不正确，请填写完整的绑定邮箱");
+        }
+        u.setPassword(encoder.encode(dto.getNewPassword()));
+        u.setLastActiveTime(LocalDateTime.now());
+        userMapper.updateById(u);
+    }
+
+    /** 按用户名精确查找（用户名即登录账号，忽略首尾空白） */
+    private SysUser findByUsername(String username) {
+        if (username == null || username.trim().isEmpty()) return null;
+        return userMapper.selectOne(new LambdaQueryWrapper<SysUser>().eq(SysUser::getUsername, username.trim()));
+    }
+
+    private String getOpenidFromWechat(String code) {        String url = String.format(
                 "https://api.weixin.qq.com/sns/jscode2session?appid=%s&secret=%s&js_code=%s&grant_type=authorization_code",
                 wechatAppId, wechatAppSecret, code);
 
@@ -248,7 +283,9 @@ public class AuthServiceImpl implements AuthService {
         Map<String, Object> m = new HashMap<>();
         m.put("id", u.getId());
         m.put("username", u.getUsername());
-        m.put("nickname", u.getNickname());
+        // 邮箱不明文下发，仅给脱敏展示与是否已绑定
+        m.put("emailMasked", com.fitnote.common.EmailUtils.mask(u.getEmail()));
+        m.put("emailBound", !com.fitnote.common.EmailUtils.isBlank(u.getEmail()));
         m.put("avatarUrl", u.getAvatarUrl());
         m.put("totalTrainDays", u.getTotalTrainDays());
         m.put("totalVolumeKg", u.getTotalVolumeKg());

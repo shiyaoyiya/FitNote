@@ -55,7 +55,12 @@ public class UserServiceImpl implements UserService {
     private final SysUserMapper userMapper;
     private final BackupRecordMapper backupRecordMapper;
     private final SharedTemplateMapper sharedTemplateMapper;
+    private final com.fitnote.support.BackupJsonCache backupJsonCache;
     private final ObjectMapper objectMapper = new ObjectMapper();
+
+    /** 全量重算时每个用户之间的休眠间隔（毫秒），避免打满磁盘 IO 拖慢在线请求 */
+    @org.springframework.beans.factory.annotation.Value("${fitnote.stats.refresh-interval-ms:200}")
+    private long refreshIntervalMs;
 
     @Override
     public PageVO<UserDetailVO> page(UserQueryDTO query) {
@@ -64,9 +69,10 @@ public class UserServiceImpl implements UserService {
 
         LambdaQueryWrapper<SysUser> wrapper = new LambdaQueryWrapper<>();
         if (StringUtils.hasText(query.getKeyword())) {
-            String kw = query.getKeyword();
+            String kw = query.getKeyword().trim();
+            // 用户名即登录账号；邮箱仅做精确辅助检索（前端展示仍为脱敏串）
             wrapper.and(w -> w.like(SysUser::getUsername, kw)
-                    .or().like(SysUser::getNickname, kw));
+                    .or().eq(SysUser::getEmail, kw));
         }
         if (query.getStatus() != null) {
             wrapper.eq(SysUser::getStatus, query.getStatus());
@@ -98,6 +104,18 @@ public class UserServiceImpl implements UserService {
         userMapper.updateById(u);
     }
 
+    /**
+     * 删除用户：SysUser.deleted 带 @TableLogic，deleteById 实际执行
+     * UPDATE sys_user SET deleted=1 WHERE id=? AND deleted=0，
+     * 因此账号从列表/登录中消失，但备份、模板等关联数据仍保留在库里，可随时恢复。
+     */
+    @Override
+    public void deleteUser(Long userId) {
+        SysUser u = userMapper.selectById(userId);
+        if (u == null) throw new BusinessException(ResultCode.NOT_FOUND, "用户不存在");
+        userMapper.deleteById(userId);
+    }
+
     @Override
     public UserDetailVO detail(Long userId) {
         SysUser u = userMapper.selectById(userId);
@@ -117,8 +135,9 @@ public class UserServiceImpl implements UserService {
         UserDetailVO vo = new UserDetailVO();
         vo.setId(u.getId());
         vo.setUsername(u.getUsername());
-        vo.setNickname(u.getNickname());
         vo.setAvatarUrl(u.getAvatarUrl());
+        vo.setEmailMasked(com.fitnote.common.EmailUtils.mask(u.getEmail()));
+        vo.setEmailBound(!com.fitnote.common.EmailUtils.isBlank(u.getEmail()));
         vo.setPhone(u.getPhone());
         vo.setGender(u.getGender());
         vo.setBirthday(u.getBirthday());
@@ -182,6 +201,17 @@ public class UserServiceImpl implements UserService {
             } catch (Exception e) {
                 log.warn("refresh user {} stats failed: {}", u.getId(), e.getMessage());
             }
+            // 限速：每个用户之间休眠，避免「读盘 + 全量解析」把磁盘 IO 打满，
+            // 进而拖慢同一时刻的管理端在线请求。
+            if (refreshIntervalMs > 0) {
+                try {
+                    Thread.sleep(refreshIntervalMs);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    log.warn("refreshAll interrupted, stop early");
+                    break;
+                }
+            }
         }
         log.info("refreshAllTrainStatsFromLatestBackup done, updated {}/{} users", ok, users.size());
     }
@@ -189,6 +219,7 @@ public class UserServiceImpl implements UserService {
     /**
      * 读取备份物理文件，重新解析统计并写回 BackupRecord.totalDays/volumeKg。
      * 文件不存在 / 解析失败时不抛错，返回 null。
+     * 解析结果走 BackupJsonCache，重复调用不再重复读盘。
      */
     private BackupStatsExtractResult recalcBackupStatsByFile(BackupRecord rec) {
         if (rec == null || !StringUtils.hasText(rec.getFilePath())) return null;
@@ -198,8 +229,8 @@ public class UserServiceImpl implements UserService {
                 log.debug("backup file not found, skip: {}", rec.getFilePath());
                 return null;
             }
-            String content = new String(Files.readAllBytes(p), StandardCharsets.UTF_8);
-            JsonNode root = objectMapper.readTree(content);
+            JsonNode root = backupJsonCache.load(rec);
+            if (root == null) return null;
             BackupStatsExtractResult r = BackupStatsExtractor.extract(root);
             // 写回备份记录（后续不用再读物理文件）。totalDays 为基本 int（>=0），>0 或 volumeKg 非空即写
             if (r.getTotalDays() > 0 || r.getTotalVolumeKg() != null) {
@@ -210,7 +241,7 @@ public class UserServiceImpl implements UserService {
                 backupRecordMapper.updateById(patch);
             }
             return r;
-        } catch (IOException | RuntimeException e) {
+        } catch (RuntimeException e) {
             log.warn("recalc backup {} stats failed: {}", rec.getId(), e.getMessage());
             return null;
         }
@@ -219,6 +250,9 @@ public class UserServiceImpl implements UserService {
     // ============================ 用户画像页：训练统计 ============================
 
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
+
+    /** 部位分布派生结果在 BackupJsonCache 中的命名空间（与备份预览等隔离） */
+    private static final String CACHE_NS_BODY_PART = "user-body-part";
 
     @Override
     public UserTrainingStatsVO getUserTrainingStats(Long userId) {
@@ -238,7 +272,9 @@ public class UserServiceImpl implements UserService {
                                 BackupRecord::getTotalVolumeKg,
                                 BackupRecord::getTotalDays,
                                 BackupRecord::getTotalTemplates,
-                                BackupRecord::getTotalActions)
+                                BackupRecord::getTotalActions,
+                                // 曲线按日历累加需要读最新备份文件的逐日数据
+                                BackupRecord::getFilePath)
                         .orderByAsc(BackupRecord::getCreateTime));
 
         int backupCount = backups == null ? 0 : backups.size();
@@ -266,13 +302,16 @@ public class UserServiceImpl implements UserService {
     }
 
     /**
-     * 以用户上传备份的 createTime 作为"累计容量台阶"的锚点，构造近 30 天日期序列。
-     * <p>实现细节：</p>
-     * <ul>
-     *   <li>某备份之前的所有天 → 容量为 0（或上一个备份的累计值，向前外推到首个备份日）</li>
-     *   <li>从备份日到下一个备份日前一天 → 维持该备份的累计容量值</li>
-     *   <li>最后一个备份日之后到今天 → 维持最后一个备份的累计容量值</li>
-     * </ul>
+     * 构造近 30 天「累计容量」曲线。
+     *
+     * <p>首选口径（2026-12-09 起）：从最新备份文件里的 fitness_daydata 逐日累加。
+     * 用户可能把两年的历史数据一次性导入，备份记录的 createTime 全是导入当天；
+     * 若拿 createTime 当锚点，曲线就会画成「导入当天从 0 跳到总量」。
+     * 按日累加则能得到一条从 30 天前累计值起、逐日递增的正常曲线，
+     * 且最后一天的值与用户总容量一致。</p>
+     *
+     * <p>兜底口径：备份文件缺失/解析失败时，退回原来的「备份快照台阶」逻辑，
+     * 至少不会把曲线画成空的。</p>
      */
     private List<DailyVolumePointVO> buildDailyTrend(List<BackupRecord> backups) {
         LocalDate today = LocalDate.now();
@@ -281,6 +320,60 @@ public class UserServiceImpl implements UserService {
             days.add(today.minusDays(i));
         }
 
+        Map<LocalDate, BigDecimal> dailyVolumes = loadDailyVolumesFromLatestBackup(backups);
+        if (dailyVolumes != null && !dailyVolumes.isEmpty()) {
+            return buildCumulativeTrend(days, dailyVolumes);
+        }
+        return buildSnapshotTrend(days, backups);
+    }
+
+    /** 读取最新（且有物理文件）备份的逐日容量；无文件/解析失败返回 null */
+    private Map<LocalDate, BigDecimal> loadDailyVolumesFromLatestBackup(List<BackupRecord> backups) {
+        if (backups == null || backups.isEmpty()) return null;
+        for (int i = backups.size() - 1; i >= 0; i--) {
+            BackupRecord b = backups.get(i);
+            if (b == null || !StringUtils.hasText(b.getFilePath())) continue;
+            try {
+                JsonNode root = backupJsonCache.load(b);
+                if (root == null) continue;
+                return BackupStatsExtractor.extractDailyVolumes(root);
+            } catch (RuntimeException e) {
+                log.warn("load daily volumes from backup {} failed: {}", b.getId(), e.getMessage());
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 逐日累加：曲线上的值是「截至当天的累计容量」。
+     * 30 天窗口之前的历史会先累加成起点，所以第一天的值不是 0。
+     */
+    private List<DailyVolumePointVO> buildCumulativeTrend(List<LocalDate> days,
+                                                         Map<LocalDate, BigDecimal> dailyVolumes) {
+        LocalDate windowStart = days.get(0);
+        BigDecimal carry = BigDecimal.ZERO;
+        for (Map.Entry<LocalDate, BigDecimal> e : dailyVolumes.entrySet()) {
+            if (!e.getKey().isBefore(windowStart)) break;
+            carry = carry.add(e.getValue() == null ? BigDecimal.ZERO : e.getValue());
+        }
+        List<DailyVolumePointVO> points = new ArrayList<>(days.size());
+        for (LocalDate d : days) {
+            BigDecimal v = dailyVolumes.get(d);
+            carry = carry.add(v == null ? BigDecimal.ZERO : v);
+            points.add(new DailyVolumePointVO(d.format(DATE_FMT), carry.setScale(2, RoundingMode.HALF_UP)));
+        }
+        return points;
+    }
+
+    /**
+     * 兜底：以用户备份的 createTime 作为"累计容量台阶"的锚点。
+     * <ul>
+     *   <li>某备份之前的所有天 → 容量的上一个台阶（无则为 0）</li>
+     *   <li>从备份日到下一个备份日前一天 → 维持该备份的累计容量值</li>
+     *   <li>最后一个备份日之后到今天 → 维持最后一个备份的累计容量值</li>
+     * </ul>
+     */
+    private List<DailyVolumePointVO> buildSnapshotTrend(List<LocalDate> days, List<BackupRecord> backups) {
         // 把备份按日期分组（同一天多次备份取最后一次的累计值）
         Map<LocalDate, BigDecimal> dayToVolume = new LinkedHashMap<>();
         if (backups != null) {
@@ -325,13 +418,25 @@ public class UserServiceImpl implements UserService {
         if (latest == null || !StringUtils.hasText(latest.getFilePath())) {
             return Collections.singletonList(new BodyPartDistVO("暂无数据", BigDecimal.ZERO));
         }
+        // 解析结果按「备份ID + 文件mtime + 文件长度」缓存：同一份备份重复打开画像页直接命中。
+        // namespace 必须与备份预览区分开，否则两者共用 key 会互相踩掉（预览弹窗数据变 0）。
+        String signature = backupJsonCache.signature(latest);
+        @SuppressWarnings("unchecked")
+        List<BodyPartDistVO> cached = backupJsonCache.getDerived(CACHE_NS_BODY_PART, signature, List.class,
+                () -> computeBodyPartDistribution(latest));
+        if (cached == null || cached.isEmpty()) {
+            return Collections.singletonList(new BodyPartDistVO("暂无数据", BigDecimal.ZERO));
+        }
+        return cached;
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<BodyPartDistVO> computeBodyPartDistribution(BackupRecord latest) {
         try {
-            Path p = Paths.get(latest.getFilePath());
-            if (!Files.exists(p)) {
+            JsonNode root = backupJsonCache.load(latest);
+            if (root == null) {
                 return Collections.singletonList(new BodyPartDistVO("暂无数据", BigDecimal.ZERO));
             }
-            String content = new String(Files.readAllBytes(p), StandardCharsets.UTF_8);
-            JsonNode root = objectMapper.readTree(content);
             JsonNode data = root.path("data");
             JsonNode daydata = data.path("fitness_daydata");
             if (!daydata.isObject()) {
@@ -398,7 +503,7 @@ public class UserServiceImpl implements UserService {
             }
             return list;
         } catch (Exception ex) {
-            log.warn("buildBodyPartDistribution user {} failed: {}", userId, ex.getMessage());
+            log.warn("computeBodyPartDistribution backup {} failed: {}", latest.getId(), ex.getMessage());
             return Collections.singletonList(new BodyPartDistVO("暂无数据", BigDecimal.ZERO));
         }
     }

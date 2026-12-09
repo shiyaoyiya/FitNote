@@ -5,7 +5,9 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.fitnote.common.PageVO;
 import com.fitnote.entity.Notification;
+import com.fitnote.entity.SysUser;
 import com.fitnote.mapper.NotificationMapper;
+import com.fitnote.mapper.SysUserMapper;
 import com.fitnote.modules.notification.vo.NotificationVO;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -24,6 +26,7 @@ import java.util.stream.Collectors;
 public class NotificationServiceImpl implements NotificationService {
 
     private final NotificationMapper notificationMapper;
+    private final SysUserMapper userMapper;
 
     @Override
     public void notifyTemplateRejected(Long userId, Long templateId, String templateName, String rejectReason) {
@@ -40,11 +43,38 @@ public class NotificationServiceImpl implements NotificationService {
     }
 
     @Override
+    public void notifyAnnouncement(Long announcementId, String title, String content) {
+        if (announcementId == null) return;
+        String safeTitle = title == null ? "" : title.trim();
+        // 列表卡片会直接展示正文，太长的公告截断，避免一条通知撑满整屏
+        String safeContent = content == null ? "" : content.trim();
+        if (safeContent.length() > 300) {
+            safeContent = safeContent.substring(0, 300) + "…";
+        }
+        List<SysUser> users = userMapper.selectList(new LambdaQueryWrapper<SysUser>()
+                .eq(SysUser::getStatus, 1)
+                .select(SysUser::getId));
+        for (SysUser u : users) {
+            // 幂等：同一公告同一用户只保留一条通知
+            Long exists = notificationMapper.selectCount(new LambdaQueryWrapper<Notification>()
+                    .eq(Notification::getUserId, u.getId())
+                    .eq(Notification::getType, 4)
+                    .eq(Notification::getRelatedId, announcementId));
+            if (exists != null && exists > 0) continue;
+            createNotification(u.getId(), 4, "系统公告：" + safeTitle, safeContent,
+                    announcementId, safeTitle);
+        }
+    }
+
+    @Override
     public PageVO<NotificationVO> myNotifications(Long userId, Integer page, Integer size, Integer isRead) {
         int p = page == null || page < 1 ? 1 : page;
         int s = size == null || size < 1 ? 10 : size;
         LambdaQueryWrapper<Notification> w = new LambdaQueryWrapper<>();
         w.eq(Notification::getUserId, userId);
+        // 系统公告（type=4）只在「系统公告」页展示，不进「我的通知」列表；
+        // 这里仍保留 type=4 记录用于按用户记录公告已读状态。
+        w.ne(Notification::getType, 4);
         if (isRead != null) {
             w.eq(Notification::getIsRead, isRead);
         }
@@ -73,9 +103,24 @@ public class NotificationServiceImpl implements NotificationService {
     public void markAllRead(Long userId) {
         Notification entity = new Notification();
         entity.setIsRead(1);
+        // 「我的通知」里看不到公告，所以"全部已读"也不应顺带清掉公告未读；
+        // 公告红点由打开「系统公告」页时的 markReadByType(4) 负责熄灭。
         notificationMapper.update(entity,
                 new LambdaUpdateWrapper<Notification>()
                         .eq(Notification::getUserId, userId)
+                        .eq(Notification::getIsRead, 0)
+                        .ne(Notification::getType, 4));
+    }
+
+    @Override
+    public void markReadByType(Long userId, Integer type) {
+        if (type == null) return;
+        Notification entity = new Notification();
+        entity.setIsRead(1);
+        notificationMapper.update(entity,
+                new LambdaUpdateWrapper<Notification>()
+                        .eq(Notification::getUserId, userId)
+                        .eq(Notification::getType, type)
                         .eq(Notification::getIsRead, 0));
     }
 
@@ -83,6 +128,16 @@ public class NotificationServiceImpl implements NotificationService {
     public long unreadCount(Long userId) {
         LambdaQueryWrapper<Notification> w = new LambdaQueryWrapper<>();
         w.eq(Notification::getUserId, userId).eq(Notification::getIsRead, 0);
+        return notificationMapper.selectCount(w);
+    }
+
+    @Override
+    public long unreadCountByType(Long userId, Integer type) {
+        if (type == null) return 0;
+        LambdaQueryWrapper<Notification> w = new LambdaQueryWrapper<>();
+        w.eq(Notification::getUserId, userId)
+                .eq(Notification::getType, type)
+                .eq(Notification::getIsRead, 0);
         return notificationMapper.selectCount(w);
     }
 

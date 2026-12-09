@@ -1,13 +1,13 @@
-import request from '@/utils/request'
+import request, { cachedGet } from '@/utils/request'
 
 // 管理端：公告列表
 export function getAnnouncePage(params) {
-  return request({ url: '/admin/announce/page', method: 'get', params })
+  return cachedGet('/admin/announce/page', { params }, 3000)
 }
 
 // 管理端：公告详情
 export function getAnnounceDetail(id) {
-  return request({ url: `/admin/announce/${id}`, method: 'get' })
+  return cachedGet(`/admin/announce/${id}`, {}, 5000)
 }
 
 // 管理端：新增/编辑+草稿保存/立即发布（body.action=1立即发布 =0草稿）

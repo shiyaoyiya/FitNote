@@ -23,14 +23,14 @@
         <CalendarMonth v-show="currentMonthView === 0" :year="curYear" :month="curMonth" :month-days="monthDays"
           :is-sliding="isSliding" :get-template-color="getTemplateColor" :get-total-weight="getTotalWeight"
           :is-aerobic-day="isAerobicDay" :get-template-name="getTemplateName" :get-contrast-color="getContrastColor"
-          :get-cell-style="getCellStyle" :train-btn-visible="todayTrainBtnVisible" :is-light-mode="!daySettingsStore.isDarkMode" :user-avatar="moreBtnAvatar" @date-click="handleDateClick" @date-longpress="onDateLongPress" @go-to-year-page="goToYearPage" @toggle-train-btn="onToggleTrainBtn" @open-more-menu="openMoreMenu" />
+          :get-cell-style="getCellStyle" :train-btn-visible="todayTrainBtnVisible" :is-light-mode="!daySettingsStore.isDarkMode" :user-avatar="moreBtnAvatar" :has-unread="noticeUnread > 0 || announceUnread > 0" @date-click="handleDateClick" @date-longpress="onDateLongPress" @go-to-year-page="goToYearPage" @toggle-train-btn="onToggleTrainBtn" @open-more-menu="openMoreMenu" />
 
         <!-- 上个月 -->
         <CalendarMonth v-show="currentMonthView === -1" :year="getPrevMonthYear()" :month="getPrevMonth()"
           :month-days="prevMonthDays" :is-sliding="isSliding" :get-template-color="getTemplateColor"
           :get-total-weight="getTotalWeight" :is-aerobic-day="isAerobicDay" :get-template-name="getTemplateName"
           :get-contrast-color="getContrastColor" :get-cell-style="getCellStyle"
-          :train-btn-visible="todayTrainBtnVisible" :is-light-mode="!daySettingsStore.isDarkMode" :user-avatar="moreBtnAvatar" @date-click="handleDateClick" @date-longpress="onDateLongPress"
+          :train-btn-visible="todayTrainBtnVisible" :is-light-mode="!daySettingsStore.isDarkMode" :user-avatar="moreBtnAvatar" :has-unread="noticeUnread > 0 || announceUnread > 0" @date-click="handleDateClick" @date-longpress="onDateLongPress"
           @go-to-year-page="goToYearPage" @toggle-train-btn="onToggleTrainBtn"
           @open-more-menu="openMoreMenu" />
 
@@ -39,7 +39,7 @@
           :month-days="nextMonthDays" :is-sliding="isSliding" :get-template-color="getTemplateColor"
           :get-total-weight="getTotalWeight" :is-aerobic-day="isAerobicDay" :get-template-name="getTemplateName"
           :get-contrast-color="getContrastColor" :get-cell-style="getCellStyle"
-          :train-btn-visible="todayTrainBtnVisible" :is-light-mode="!daySettingsStore.isDarkMode" :user-avatar="moreBtnAvatar" @date-click="handleDateClick" @date-longpress="onDateLongPress"
+          :train-btn-visible="todayTrainBtnVisible" :is-light-mode="!daySettingsStore.isDarkMode" :user-avatar="moreBtnAvatar" :has-unread="noticeUnread > 0 || announceUnread > 0" @date-click="handleDateClick" @date-longpress="onDateLongPress"
           @go-to-year-page="goToYearPage" @toggle-train-btn="onToggleTrainBtn"
           @open-more-menu="openMoreMenu" />
       </view>
@@ -102,6 +102,8 @@
     <MoreMenu :visible="showMoreMenu" :is-dark-mode="daySettingsStore.isDarkMode"
       :liquid-glass-enabled="daySettingsStore.liquidGlassEnabled"
       :train-btn-visible="todayTrainBtnVisible"
+      :unread-count="Math.max(0, noticeUnread - announceUnread)"
+      :announce-unread="announceUnread"
       @close="showMoreMenu = false"
       @go-profile="onGoProfileFromMenu"
       @go-body-data="onGoBodyDataFromMenu"
@@ -163,6 +165,7 @@
   import { PRESET_COLORS } from '@/utils/color.js'
   import { formatDate } from '@/utils/theme.js'
   import { resolveAvatarUrl, getCachedAvatarUrl, getCachedAvatarImage, downloadAndCacheAvatar } from '@/utils/serverRequest.js'
+  import { fetchNoticeUnread } from '@/utils/serverNotice.js'
 
   export default {
     components: {
@@ -233,6 +236,12 @@
         showSplitPlan: false,
         // 头像缓存版本号：prefetchAvatar 下载完 base64 后自增，触发 moreBtnAvatar 重算
         authVersion: 0,
+        // 未读通知数：驱动右上角头像 + 侧边菜单「我的通知」的小红点
+        noticeUnread: 0,
+        /** 仅系统公告未读数（「系统公告」入口小红点；公告发布后即 >0） */
+        announceUnread: 0,
+        // 首页停留期间的未读数轮询定时器（60s，页面隐藏即停）
+        noticeTimer: null,
       }
     },
     computed: {
@@ -361,10 +370,20 @@
       this.userProfileStore = useUserProfileStore()
       this.userProfileStore.load()
     },
+    onHide() {
+      this.stopNoticePolling()
+    },
+    onUnload() {
+      this.stopNoticePolling()
+    },
     onShow() {
       // 每次回到首页都重算头像版本号 + 预热头像缓存
       this.authVersion++
       this.prefetchAvatar()
+      // 同步未读通知数（从通知页返回后红点要即时消失）
+      this.refreshNoticeUnread()
+      // 停留在首页时也轮询，后台发布公告/审核驳回后不用点进通知页就能看到红点
+      this.startNoticePolling()
       // 支持从"年度总览"页点某月跳回首页时定位到指定年月（临时 storage 键）
       const selectedYear = uni.getStorageSync('selectedYear');
       const selectedMonth = uni.getStorageSync('selectedMonth');
@@ -1290,6 +1309,32 @@
       },
       goToNotification() {
         uni.navigateTo({ url: '/subpkg-secondary/notification/notification' })
+      },
+      /**
+       * 拉取未读汇总：total=全部未读（我的通知 + 头像），announcement=系统公告未读（公告入口）
+       * 失败静默，保持上一次数值，不至于红点闪烁
+       */
+      async refreshNoticeUnread() {
+        try {
+          const s = await fetchNoticeUnread()
+          this.noticeUnread = s.total
+          this.announceUnread = s.announcement
+        } catch (e) {
+          // ignore
+        }
+      },
+      /** 首页停留时每 60 秒拉一次未读数（onHide/onUnload 会停掉） */
+      startNoticePolling() {
+        this.stopNoticePolling()
+        this.noticeTimer = setInterval(() => {
+          this.refreshNoticeUnread()
+        }, 60000)
+      },
+      stopNoticePolling() {
+        if (this.noticeTimer) {
+          clearInterval(this.noticeTimer)
+          this.noticeTimer = null
+        }
       },
       goToFeedback() {
         uni.navigateTo({

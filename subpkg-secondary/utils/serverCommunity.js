@@ -67,11 +67,14 @@ export function listMyFeedback({ page = 1, size = 10 } = {}) {
  * @param {object} opts { page, size, isRead: 0未读|1已读|null全部 }
  */
 export function listMyNotifications({ page = 1, size = 10, isRead = null } = {}) {
+  // uni.request 对 null 的序列化各端不一致，这里直接不传，后端按"全部"处理
+  const params = { page, size }
+  if (isRead !== null && isRead !== undefined) params.isRead = isRead
   return request({
     url: '/api/notification/list',
     method: 'GET',
     auth: true,
-    data: { page, size, isRead },
+    data: params,
   }).then((res) => ({
     total: res?.total ?? 0,
     list: res?.list || res?.records || [],
@@ -96,20 +99,41 @@ export function markAllNotificationsRead() {
   })
 }
 
-/** 当前用户未读通知数（需登录） */
+/** 按通知类型批量已读（需登录）；type=4 即系统公告 */
+export function markNotificationsReadByType(type) {
+  return request({
+    url: `/api/notification/read-type/${type}`,
+    method: 'PUT',
+    auth: true,
+  })
+}
+
+/**
+ * 用户打开「系统公告」页时调用：把公告类通知（type=4）全部置为已读，
+ * 首页头像和「我的通知」的小红点随之熄灭。失败不阻塞公告浏览。
+ */
+export function markAnnouncementNotificationsRead() {
+  return markNotificationsReadByType(4).catch(() => {})
+}
+
+/**
+ * 当前用户未读通知数（需登录）
+ * 「我的通知」不展示系统公告，所以这里只统计非公告未读（notificationUnread），
+ * 避免顶部出现"未读 3 条"但列表里一条都没有。
+ */
 export function getUnreadNotificationCount() {
   return request({
     url: '/api/notification/unread-count',
     method: 'GET',
     auth: true,
-  }).then((res) => Number(res?.unread ?? 0))
+  }).then((res) => Number(res?.notificationUnread ?? res?.unread ?? 0))
 }
 
 // ===== 个人资料 =====
 
 /**
  * 获取当前登录用户的个人资料（需登录）
- * 返回字段：id, username, nickname, avatarUrl, phone, gender, birthday,
+ * 返回字段：id, username, emailMasked, emailBound, avatarUrl, phone, gender, birthday,
  *           totalTrainDays, totalVolumeKg, registerTime
  */
 export function getMyProfile() {
@@ -122,7 +146,7 @@ export function getMyProfile() {
 
 /**
  * 修改当前登录用户的个人资料（需登录）
- * @param {object} patch { nickname?, avatarUrl?, phone?, gender?, birthday? }
+ * @param {object} patch { avatarUrl?, phone?, gender?, birthday? }
  */
 export function updateMyProfile(patch) {
   return request({
@@ -130,6 +154,46 @@ export function updateMyProfile(patch) {
     method: 'PUT',
     auth: true,
     data: patch,
+  })
+}
+
+/**
+ * 绑定 / 更换邮箱（需登录）
+ * 后端只回传脱敏邮箱（1*********@qq.com）
+ * @param {string} email 完整邮箱地址
+ */
+export function bindEmail(email) {
+  return request({
+    url: '/api/user/email',
+    method: 'POST',
+    auth: true,
+    data: { email },
+  })
+}
+
+/**
+ * 修改用户名（需登录，且必须已绑定邮箱）
+ * @param {object} dto { newUsername, email } email 为完整绑定邮箱
+ */
+export function changeUsername({ newUsername, email }) {
+  return request({
+    url: '/api/user/username',
+    method: 'PUT',
+    auth: true,
+    data: { newUsername, email },
+  })
+}
+
+/**
+ * 修改密码（需登录，且必须已绑定邮箱）
+ * @param {object} dto { email, newPassword, confirmPassword }
+ */
+export function changePassword({ email, newPassword, confirmPassword }) {
+  return request({
+    url: '/api/user/password',
+    method: 'PUT',
+    auth: true,
+    data: { email, newPassword, confirmPassword },
   })
 }
 
@@ -155,8 +219,13 @@ export default {
   listMyNotifications,
   markNotificationRead,
   markAllNotificationsRead,
+  markNotificationsReadByType,
+  markAnnouncementNotificationsRead,
   getUnreadNotificationCount,
   getMyProfile,
   updateMyProfile,
+  bindEmail,
+  changeUsername,
+  changePassword,
   uploadMyAvatar,
 }

@@ -16,95 +16,101 @@
  -->
 <template>
   <div class="page-wrap">
-    <el-page-header @back="$router.back()" :title="$route.meta.title || '公告列表'" class="glass-page-header" />
-    <el-divider class="glass-divider" />
+    <!-- 工具条：标题搜索 + 状态分段 + 类型下拉 + 重置 + 新增（吸顶，不是卡片） -->
+    <div class="toolbar">
+      <el-input
+        v-model="query.keyword"
+        placeholder="搜索公告标题"
+        clearable
+        class="search-input"
+        :prefix-icon="Search"
+        @input="debouncedSearch"
+        @keyup.enter="handleSearch"
+      />
+      <div class="seg">
+        <button
+          v-for="opt in statusOptions"
+          :key="opt.value"
+          type="button"
+          class="seg-btn"
+          :class="{ on: String(query.status ?? 'all') === opt.value }"
+          @click="handleStatus(opt.value)"
+        >{{ opt.label }}</button>
+      </div>
+      <el-select v-model="query.type" clearable placeholder="全部类型" class="type-select">
+        <el-option label="系统公告" :value="1" />
+        <el-option label="活动通知" :value="2" />
+        <el-option label="版本更新" :value="3" />
+      </el-select>
+      <span class="spacer"></span>
+      <el-button :icon="Refresh" @click="handleReset">重置</el-button>
+      <el-button type="primary" :icon="Plus" v-hasPerm="'announce:publish'" @click="openEdit()">新增公告</el-button>
+    </div>
 
-    <!-- 搜索栏：标题模糊 + 状态 + 类型；新增公告按钮需 announce:publish 权限 -->
-    <el-card shadow="never" class="search-bar glass-card">
-      <el-form :inline="true" :model="query" @submit.prevent>
-        <el-form-item label="关键词">
-          <el-input v-model="query.keyword" placeholder="标题模糊" clearable style="width:200px" class="glass-input" @keyup.enter="handleSearch" />
-        </el-form-item>
-        <el-form-item label="状态">
-          <el-select v-model="query.status" clearable placeholder="全部" style="width:120px" class="glass-select">
-            <el-option label="草稿" :value="0" />
-            <el-option label="已发布" :value="1" />
-            <el-option label="已撤回" :value="2" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="类型">
-          <el-select v-model="query.type" clearable placeholder="全部" style="width:120px" class="glass-select">
-            <el-option label="系统公告" :value="1" />
-            <el-option label="活动通知" :value="2" />
-            <el-option label="版本更新" :value="3" />
-          </el-select>
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" :icon="Search" class="glass-btn-primary" @click="handleSearch">搜索</el-button>
-          <el-button :icon="Refresh" class="glass-btn" @click="handleReset">重置</el-button>
-          <el-button type="success" :icon="Plus" v-hasPerm="'announce:publish'" class="glass-btn-success" @click="openEdit()">新增公告</el-button>
-        </el-form-item>
-      </el-form>
-    </el-card>
+    <!-- 列表：9 列宽表改为两行式列表行，标题为主信息，置顶/状态用圆点与文字 -->
+    <el-card shadow="never" class="list-card">
+      <div class="list-head">
+        <div>公告</div>
+        <div>类型</div>
+        <div>状态</div>
+        <div class="right">浏览量</div>
+        <div>发布时间</div>
+        <div></div>
+      </div>
 
-    <!-- 公告表格：状态机 0草稿/1已发布/2已撤回；操作列按当前状态显隐"发布/撤回" -->
-    <el-card shadow="never" class="table-card glass-card glass-loading">
-      <el-table v-loading="loading" :data="tableData" border stripe style="width:100%" class="glass-table" scrollbar-always-on>
-        <el-table-column prop="id" label="ID" width="70" />
-        <el-table-column prop="title" label="标题" min-width="240" show-overflow-tooltip />
-        <el-table-column label="类型" width="110">
-          <template #default="{ row }">{{ row.typeText || '—' }}</template>
-        </el-table-column>
-        <el-table-column label="置顶" width="80">
-          <template #default="{ row }">
-            <el-tag v-if="row.priority === 1" type="danger" class="glass-tag">置顶</el-tag>
-            <span v-else style="color:var(--glass-text-muted)">普通</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="状态" width="100">
-          <template #default="{ row }">
-            <el-tag v-if="row.status === 0" type="info" class="glass-tag">草稿</el-tag>
-            <el-tag v-else-if="row.status === 1" type="success" class="glass-tag">已发布</el-tag>
-            <el-tag v-else type="warning" class="glass-tag">已撤回</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="publishAdminName" label="发布人" width="110" show-overflow-tooltip />
-        <el-table-column prop="viewCount" label="浏览量" width="80" />
-        <el-table-column label="发布时间" width="160">
-          <template #default="{ row }">{{ row.publishTime ? formatTime(row.publishTime) : '—' }}</template>
-        </el-table-column>
-        <el-table-column label="操作" width="280" fixed="right">
-          <template #default="{ row }">
-            <el-button link size="small" type="primary" @click="openEdit(row)">编辑</el-button>
-            <el-button
-              v-if="row.status !== 1"
-              link size="small" type="success"
-              v-hasPerm="'announce:publish'"
-              @click="handlePublish(row.id)"
-            >发布</el-button>
-            <el-button
-              v-if="row.status === 1"
-              link size="small" type="warning"
-              v-hasPerm="'announce:publish'"
-              @click="handleWithdraw(row.id)"
-            >撤回</el-button>
-            <el-button
-              link size="small" type="danger"
-              v-hasPerm="'announce:publish'"
-              @click="handleDelete(row.id)"
-            >删除</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
+      <div v-loading="loading" class="list-body">
+        <div v-if="!tableData.length && !loading" class="empty">没有匹配的公告</div>
 
-      <div class="pager glass-pagination">
+        <div v-for="row in tableData" :key="row.id" class="row">
+          <div class="who-text">
+            <div class="t1">
+              <span v-if="row.priority === 1" class="pin">置顶</span>{{ row.title }}
+            </div>
+            <div class="t2">#{{ row.id }} · 发布人 {{ row.publishAdminName || '—' }}</div>
+          </div>
+
+          <div class="meta">{{ row.typeText || '—' }}</div>
+
+          <div>
+            <span class="dot" :class="statusClass(row.status)">
+              <i></i>{{ statusText(row.status) }}
+            </span>
+          </div>
+
+          <div class="right num meta">{{ row.viewCount ?? 0 }}</div>
+          <div class="meta num">{{ row.publishTime ? formatTime(row.publishTime) : '未发布' }}</div>
+
+          <div class="right">
+            <el-dropdown trigger="click" @command="cmd => handleCommand(cmd, row)">
+              <button class="more" type="button">⋯</button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="edit">编辑</el-dropdown-item>
+                  <el-dropdown-item
+                    v-if="row.status !== 1"
+                    command="publish"
+                    v-hasPerm="'announce:publish'"
+                  >发布</el-dropdown-item>
+                  <el-dropdown-item
+                    v-if="row.status === 1"
+                    command="withdraw"
+                    v-hasPerm="'announce:publish'"
+                  >撤回</el-dropdown-item>
+                  <el-dropdown-item command="delete" divided v-hasPerm="'announce:publish'">删除</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+          </div>
+        </div>
+      </div>
+
+      <div class="pager">
         <el-pagination
           v-model:current-page="query.page"
           v-model:page-size="query.size"
           :total="total"
           :page-sizes="[10, 20, 50, 100]"
           layout="total, sizes, prev, pager, next, jumper"
-          background
           @size-change="handleSearch"
           @current-change="fetchList"
         />
@@ -148,7 +154,7 @@
 
 <script setup>
 import { reactive, ref, onMounted } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { debounce } from '@/utils/debounce'
 import { Search, Refresh, Plus } from '@element-plus/icons-vue'
 // 公告 CRUD + 发布/撤回接口（@/api/announce.js）
 import {
@@ -191,6 +197,43 @@ function handleSearch() {
   query.page = 1
   fetchList()
 }
+
+// 状态分段：'all' 是界面态，查询时换回 null
+const statusOptions = [
+  { label: '全部', value: 'all' },
+  { label: '草稿', value: '0' },
+  { label: '已发布', value: '1' },
+  { label: '已撤回', value: '2' }
+]
+
+function handleStatus(value) {
+  query.status = value === 'all' ? null : Number(value)
+  handleSearch()
+}
+
+// 状态机 0草稿/1已发布/2已撤回：文字 + 圆点，不再用彩色标签
+function statusText(s) {
+  if (s === 0) return '草稿'
+  if (s === 1) return '已发布'
+  return '已撤回'
+}
+
+function statusClass(s) {
+  if (s === 1) return 'ok'
+  if (s === 2) return 'no'
+  return ''
+}
+
+/** 操作菜单分发：把「⋯」下拉里的命令映射到原来的处理函数 */
+function handleCommand(cmd, row) {
+  if (cmd === 'edit') openEdit(row)
+  else if (cmd === 'publish') handlePublish(row.id)
+  else if (cmd === 'withdraw') handleWithdraw(row.id)
+  else if (cmd === 'delete') handleDelete(row.id)
+}
+
+/** 输入即搜：300ms 防抖，避免每敲一个字符就打一次接口 */
+const debouncedSearch = debounce(handleSearch, 300)
 
 function handleReset() {
   Object.assign(query, { page: 1, size: 10, keyword: '', status: null, type: null })
@@ -267,8 +310,157 @@ onMounted(fetchList)
 </script>
 
 <style scoped>
-.page-wrap { padding: 16px; }
-.search-bar { margin-bottom: 12px; }
-.table-card .pager { margin-top: 16px; text-align: right; }
+/* ---------- 工具条 ---------- */
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  padding: 2px 0 12px;
+}
+
+.search-input { flex: 1; max-width: 360px; }
+.type-select { width: 140px; }
+.spacer { flex: 1; }
+
+.seg {
+  display: inline-flex;
+  padding: 2px;
+  background: rgba(16, 24, 40, .05);
+  border-radius: var(--radius-sm);
+}
+
+.seg-btn {
+  height: 30px;
+  padding: 0 12px;
+  border: none;
+  background: transparent;
+  border-radius: 4px;
+  color: var(--text-2);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background .15s, color .15s;
+}
+
+.seg-btn:hover { color: var(--text); }
+
+.seg-btn.on {
+  background: var(--surface-solid);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .08);
+}
+
+/* ---------- 列表 ---------- */
+.list-card { overflow: hidden; }
+.list-card :deep(.el-card__body) { padding: 0; }
+
+.list-head,
+.row {
+  display: grid;
+  grid-template-columns: minmax(240px, 2.4fr) 120px 110px 90px 180px 48px;
+  align-items: center;
+  gap: 16px;
+  padding: 0 18px;
+}
+
+.list-head {
+  height: 38px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .3px;
+  color: var(--text-3);
+  border-bottom: 1px solid var(--line-solid);
+}
+
+.row {
+  min-height: 62px;
+  padding-top: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(16, 24, 40, .05);
+}
+
+.row:last-child { border-bottom: none; }
+.row:hover { background: var(--accent-soft); }
+
+.who-text { min-width: 0; }
+.t1, .t2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.t1 { font-weight: 600; color: var(--text); }
+.t2 { font-size: 12.5px; color: var(--text-3); }
+
+/* 置顶标记：标题前的小标签，只在置顶时出现 */
+.pin {
+  display: inline-block;
+  margin-right: 8px;
+  padding: 0 6px;
+  height: 20px;
+  line-height: 20px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  vertical-align: 1px;
+}
+
+.meta {
+  font-size: 13px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.num { font-variant-numeric: tabular-nums; }
+.right { text-align: right; }
+
+.dot { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--text-2); }
+.dot i { width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); flex: none; }
+.dot.ok i { background: var(--ok); }
+.dot.no i { background: var(--danger); }
+
+.more {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-3);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.more:hover { background: var(--surface-2); color: var(--text); }
+
+.empty {
+  padding: 48px 0;
+  text-align: center;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.pager {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  padding: 12px 18px;
+  border-top: 1px solid var(--line-solid);
+}
+
 .form-box { padding: 8px; }
+
+@media (max-width: 1100px) {
+  .list-head, .row {
+    grid-template-columns: minmax(200px, 2fr) 110px 160px 48px;
+  }
+  .list-head > :nth-child(2),
+  .row > :nth-child(2),
+  .list-head > :nth-child(4),
+  .row > :nth-child(4) {
+    display: none;
+  }
+}
 </style>

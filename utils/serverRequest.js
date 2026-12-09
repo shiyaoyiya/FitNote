@@ -61,7 +61,7 @@ export function getCurrentUser() {
 
 /**
  * 局部更新当前登录用户信息（合并写入），用于个人资料修改后刷新本地登录态。
- * @param {object} patch 需要覆盖的字段，如 { nickname, avatarUrl }
+ * @param {object} patch 需要覆盖的字段，如 { username, avatarUrl, emailMasked }
  * @returns {object} 更新后的 user
  */
 export function updateCurrentUser(patch) {
