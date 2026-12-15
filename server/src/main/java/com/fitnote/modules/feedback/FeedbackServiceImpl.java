@@ -15,6 +15,7 @@ import com.fitnote.modules.feedback.dto.FeedbackPageQuery;
 import com.fitnote.modules.feedback.dto.HandleFeedbackDTO;
 import com.fitnote.modules.feedback.dto.SubmitFeedbackDTO;
 import com.fitnote.modules.feedback.vo.FeedbackVO;
+import com.fitnote.modules.notification.NotificationService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -30,6 +31,7 @@ public class FeedbackServiceImpl implements FeedbackService {
     private final FeedbackIssueMapper feedbackMapper;
     private final SysUserMapper userMapper;
     private final SysAdminMapper adminMapper;
+    private final NotificationService notificationService;
 
     @Override
     public Long submit(SubmitFeedbackDTO dto, Long userId) {
@@ -101,6 +103,15 @@ public class FeedbackServiceImpl implements FeedbackService {
         f.setHandlerAdminId(adminId);
         f.setHandleTime(LocalDateTime.now());
         feedbackMapper.updateById(f);
+        if (to == 2 || to == 3) {
+            notificationService.notifyFeedbackHandled(
+                    f.getUserId(),
+                    f.getId(),
+                    f.getTitle(),
+                    to,
+                    dto.getReply()
+            );
+        }
     }
 
     /* ---------------------- 辅助 ---------------------- */

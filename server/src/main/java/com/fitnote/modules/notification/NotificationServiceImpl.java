@@ -67,14 +67,67 @@ public class NotificationServiceImpl implements NotificationService {
     }
 
     @Override
+    public void notifyFeedbackHandled(
+            Long userId,
+            Long feedbackId,
+            String feedbackTitle,
+            int status,
+            String reply
+    ) {
+        String safeTitle = feedbackTitle == null || feedbackTitle.trim().isEmpty()
+                ? "反馈"
+                : feedbackTitle.trim();
+        String result = status == 2 ? "已解决" : status == 3 ? "已拒绝" : statusText(status);
+        String safeReply = reply == null || reply.trim().isEmpty()
+                ? "官方未填写补充说明。"
+                : reply.trim();
+        createNotification(
+                userId,
+                3,
+                "反馈处理结果：" + safeTitle,
+                "您的反馈「" + safeTitle + "」状态为" + result + "。官方回复：" + safeReply,
+                feedbackId,
+                safeTitle
+        );
+    }
+
+    @Override
+    public void notifyBackupDownloaded(Long userId, Long backupId, String fileName) {
+        String safeName = fileName == null || fileName.trim().isEmpty()
+                ? "云端备份"
+                : fileName.trim();
+        createNotification(
+                userId,
+                5,
+                "云端备份已下载",
+                "您的云端备份「" + safeName + "」已被下载。可前往云端备份查看当前记录。",
+                backupId,
+                safeName
+        );
+    }
+
+    @Override
     public PageVO<NotificationVO> myNotifications(Long userId, Integer page, Integer size, Integer isRead) {
+        return myNotifications(userId, page, size, isRead, false);
+    }
+
+    @Override
+    public PageVO<NotificationVO> myNotifications(
+            Long userId,
+            Integer page,
+            Integer size,
+            Integer isRead,
+            boolean includeAnnouncements
+    ) {
         int p = page == null || page < 1 ? 1 : page;
         int s = size == null || size < 1 ? 10 : size;
         LambdaQueryWrapper<Notification> w = new LambdaQueryWrapper<>();
         w.eq(Notification::getUserId, userId);
         // 系统公告（type=4）只在「系统公告」页展示，不进「我的通知」列表；
-        // 这里仍保留 type=4 记录用于按用户记录公告已读状态。
-        w.ne(Notification::getType, 4);
+        // 旧客户端不传 includeAnnouncements，继续保留这一默认行为。
+        if (!includeAnnouncements) {
+            w.ne(Notification::getType, 4);
+        }
         if (isRead != null) {
             w.eq(Notification::getIsRead, isRead);
         }
@@ -101,15 +154,22 @@ public class NotificationServiceImpl implements NotificationService {
 
     @Override
     public void markAllRead(Long userId) {
+        markAllRead(userId, false);
+    }
+
+    @Override
+    public void markAllRead(Long userId, boolean includeAnnouncements) {
         Notification entity = new Notification();
         entity.setIsRead(1);
-        // 「我的通知」里看不到公告，所以"全部已读"也不应顺带清掉公告未读；
-        // 公告红点由打开「系统公告」页时的 markReadByType(4) 负责熄灭。
-        notificationMapper.update(entity,
-                new LambdaUpdateWrapper<Notification>()
-                        .eq(Notification::getUserId, userId)
-                        .eq(Notification::getIsRead, 0)
-                        .ne(Notification::getType, 4));
+        // 旧客户端看不到公告，因此默认不清公告未读；Android 收件箱显式包含公告时，
+        // 一次更新同时清除公告与非公告未读，避免出现“已全部已读”但仍残留红点。
+        LambdaUpdateWrapper<Notification> update = new LambdaUpdateWrapper<Notification>()
+                .eq(Notification::getUserId, userId)
+                .eq(Notification::getIsRead, 0);
+        if (!includeAnnouncements) {
+            update.ne(Notification::getType, 4);
+        }
+        notificationMapper.update(entity, update);
     }
 
     @Override
@@ -184,7 +244,17 @@ public class NotificationServiceImpl implements NotificationService {
             case 2: return "模板强制下架";
             case 3: return "反馈处理结果";
             case 4: return "系统公告";
+            case 5: return "云端备份下载";
             default: return "系统消息";
+        }
+    }
+
+    private String statusText(int status) {
+        switch (status) {
+            case 1: return "处理中";
+            case 2: return "已解决";
+            case 3: return "已拒绝";
+            default: return "待处理";
         }
     }
 
