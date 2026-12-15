@@ -4,10 +4,16 @@ import com.fitnote.common.PageVO;
 import com.fitnote.common.Result;
 import com.fitnote.modules.user.dto.UserQueryDTO;
 import com.fitnote.modules.user.vo.ShareTemplateMiniVO;
+import com.fitnote.modules.user.vo.TrainingCalendarVO;
+import com.fitnote.modules.user.vo.TrainingYearCalendarVO;
+import com.fitnote.modules.user.vo.UserActionInfoVO;
 import com.fitnote.modules.user.vo.UserDetailVO;
+import com.fitnote.modules.user.vo.UserTemplateInfoVO;
 import com.fitnote.modules.user.vo.UserTrainingStatsVO;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
+
+import java.util.List;
 
 @RestController
 @RequestMapping("/api/admin/user")
@@ -30,6 +36,35 @@ public class UserController {
     @GetMapping("/{id}/training-stats")
     public Result<UserTrainingStatsVO> trainingStats(@PathVariable Long id) {
         return Result.ok(userService.getUserTrainingStats(id));
+    }
+
+    /** 用户画像页：训练日历（按月，逐日训练/休息/容量 + 月度汇总） */
+    @GetMapping("/{id}/training-calendar")
+    public Result<TrainingCalendarVO> trainingCalendar(
+            @PathVariable Long id,
+            @RequestParam(required = false) Integer year,
+            @RequestParam(required = false) Integer month) {
+        return Result.ok(userService.getUserTrainingCalendar(id, year, month));
+    }
+
+    /** 用户画像页：年度训练日历（点「累计训练天数」卡片弹出） */
+    @GetMapping("/{id}/training-calendar/year")
+    public Result<TrainingYearCalendarVO> trainingYearCalendar(
+            @PathVariable Long id,
+            @RequestParam(required = false) Integer year) {
+        return Result.ok(userService.getUserTrainingYearCalendar(id, year));
+    }
+
+    /** 用户画像页：模板信息（点「模板总数」卡片弹出） */
+    @GetMapping("/{id}/training-templates")
+    public Result<List<UserTemplateInfoVO>> trainingTemplates(@PathVariable Long id) {
+        return Result.ok(userService.getUserTrainingTemplates(id));
+    }
+
+    /** 用户画像页：动作信息（点「动作总数」卡片弹出） */
+    @GetMapping("/{id}/training-actions")
+    public Result<List<UserActionInfoVO>> trainingActions(@PathVariable Long id) {
+        return Result.ok(userService.getUserTrainingActions(id));
     }
 
     /** 用户画像页：该用户分享的模板列表（分页） */

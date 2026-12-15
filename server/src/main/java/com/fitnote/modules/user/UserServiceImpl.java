@@ -19,7 +19,14 @@ import com.fitnote.modules.user.dto.UserQueryDTO;
 import com.fitnote.modules.user.vo.BodyPartDistVO;
 import com.fitnote.modules.user.vo.DailyVolumePointVO;
 import com.fitnote.modules.user.vo.ShareTemplateMiniVO;
+import com.fitnote.modules.user.vo.TemplateActionItemVO;
+import com.fitnote.modules.user.vo.TrainingCalendarDayVO;
+import com.fitnote.modules.user.vo.TrainingCalendarVO;
+import com.fitnote.modules.user.vo.TrainingYearCalendarVO;
+import com.fitnote.modules.user.vo.TrainingYearDayVO;
+import com.fitnote.modules.user.vo.UserActionInfoVO;
 import com.fitnote.modules.user.vo.UserDetailVO;
+import com.fitnote.modules.user.vo.UserTemplateInfoVO;
 import com.fitnote.modules.user.vo.UserTrainingStatsVO;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -35,6 +42,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -254,6 +262,15 @@ public class UserServiceImpl implements UserService {
     /** 部位分布派生结果在 BackupJsonCache 中的命名空间（与备份预览等隔离） */
     private static final String CACHE_NS_BODY_PART = "user-body-part";
 
+    /** 逐日训练明细（训练日历）的缓存命名空间，必须与其它派生结果区分，否则互相踩掉 */
+    private static final String CACHE_NS_DAILY_TRAINING = "user-daily-training";
+
+    /** 模板使用统计的缓存命名空间 */
+    private static final String CACHE_NS_TEMPLATE_USAGE = "user-template-usage";
+
+    /** 动作使用统计的缓存命名空间 */
+    private static final String CACHE_NS_ACTION_USAGE = "user-action-usage";
+
     @Override
     public UserTrainingStatsVO getUserTrainingStats(Long userId) {
         SysUser u = userMapper.selectById(userId);
@@ -299,6 +316,291 @@ public class UserServiceImpl implements UserService {
         vo.setBodyPartDist(bodyDist);
 
         return vo;
+    }
+
+    /**
+     * 用户画像页 —— 训练日历。
+     *
+     * <p>为什么不用「近 30 天累计容量趋势」：容量是单调累加的，曲线必然一直向上，
+     * 看不出任何行为差异；同样的数据按天铺成日历，能直接读出训练频率
+     * （哪天练、哪天休息、连续练了几天、单日强度峰值）。</p>
+     *
+     * <p>数据来源是最新一份可读备份里的 {@code fitness_daydata}，
+     * 整份解析结果按「备份文件签名」缓存，翻月份只做内存切片。</p>
+     */
+    @Override
+    @SuppressWarnings("unchecked")
+    public TrainingCalendarVO getUserTrainingCalendar(Long userId, Integer year, Integer month) {
+        SysUser u = userMapper.selectById(userId);
+        if (u == null) throw new BusinessException(ResultCode.NOT_FOUND, "用户不存在");
+
+        YearMonth ym = resolveCalendarMonth(year, month);
+        YearMonth now = YearMonth.now();
+        int length = ym.lengthOfMonth();
+        // 当月已过天数：未来月=0，当前月=今天几号，历史月=整月天数（出勤率的分母）
+        int elapsedDays = ym.isAfter(now) ? 0
+                : (ym.equals(now) ? LocalDate.now().getDayOfMonth() : length);
+
+        TrainingCalendarVO vo = new TrainingCalendarVO();
+        vo.setYear(ym.getYear());
+        vo.setMonth(ym.getMonthValue());
+        vo.setElapsedDays(elapsedDays);
+
+        // 逐日明细：优先最新有物理文件的备份；无备份/解析失败 → 空表（日历全灰，不报错）
+        Map<LocalDate, BackupStatsExtractor.DayTraining> daily = loadDailyTraining(userId);
+
+        BigDecimal monthVolume = BigDecimal.ZERO;
+        BigDecimal bestDayVolume = BigDecimal.ZERO;
+        int trainedDays = 0;
+        int restDays = 0;
+        int streak = 0;
+        int longestStreak = 0;
+        List<TrainingCalendarDayVO> days = new ArrayList<>(length);
+        for (int d = 1; d <= length; d++) {
+            LocalDate date = ym.atDay(d);
+            BackupStatsExtractor.DayTraining dt = daily.get(date);
+            TrainingCalendarDayVO item = new TrainingCalendarDayVO();
+            item.setDay(d);
+            item.setDate(date.format(DATE_FMT));
+            item.setTrained(dt != null && dt.trained);
+            item.setRestDay(dt != null && dt.restDay);
+            item.setRestReason(dt == null || dt.restReason == null ? "" : dt.restReason);
+            item.setVolumeKg(dt == null || dt.volumeKg == null ? BigDecimal.ZERO : dt.volumeKg);
+            item.setMinutes(dt == null ? 0 : dt.minutes);
+            item.setActionCount(dt == null ? 0 : dt.actionCount);
+            item.setSetCount(dt == null ? 0 : dt.setCount);
+            item.setTemplates(dt == null ? Collections.emptyList() : dt.templates);
+            days.add(item);
+
+            if (item.isTrained()) {
+                trainedDays++;
+                streak++;
+                if (streak > longestStreak) longestStreak = streak;
+                monthVolume = monthVolume.add(item.getVolumeKg());
+                if (item.getVolumeKg().compareTo(bestDayVolume) > 0) bestDayVolume = item.getVolumeKg();
+            } else {
+                // 休息日 / 空白日都会打断"连续训练"
+                streak = 0;
+            }
+            if (item.isRestDay()) restDays++;
+        }
+        vo.setDays(days);
+        vo.setTrainedDays(trainedDays);
+        vo.setRestDays(restDays);
+        vo.setMonthVolumeKg(monthVolume.setScale(2, RoundingMode.HALF_UP));
+        vo.setBestDayVolumeKg(bestDayVolume.setScale(2, RoundingMode.HALF_UP));
+        vo.setLongestStreak(longestStreak);
+        return vo;
+    }
+
+    /**
+     * 用户画像页 —— 年度训练日历（点「累计训练天数」卡片弹出）。
+     *
+     * <p>与月历共用同一份逐日明细，只是把窗口拉成一整年：每天只需要
+     * "练了/休息/空白"，出勤率的分母是"该年已经过去的天数"。</p>
+     */
+    @Override
+    public TrainingYearCalendarVO getUserTrainingYearCalendar(Long userId, Integer year) {
+        SysUser u = userMapper.selectById(userId);
+        if (u == null) throw new BusinessException(ResultCode.NOT_FOUND, "用户不存在");
+
+        int y = year == null ? LocalDate.now().getYear() : year;
+        LocalDate start = LocalDate.of(y, 1, 1);
+        LocalDate end = start.withMonth(12).withDayOfMonth(31);
+        LocalDate today = LocalDate.now();
+
+        int elapsedDays;
+        if (start.isAfter(today)) {
+            elapsedDays = 0;                       // 未来年：出勤率无意义
+        } else if (y == today.getYear()) {
+            elapsedDays = today.getDayOfYear();    // 当前年：只算到今天
+        } else {
+            elapsedDays = end.getDayOfYear();      // 历史年：整年
+        }
+
+        Map<LocalDate, BackupStatsExtractor.DayTraining> daily = loadDailyTraining(userId);
+
+        TrainingYearCalendarVO vo = new TrainingYearCalendarVO();
+        vo.setYear(y);
+        vo.setElapsedDays(elapsedDays);
+
+        int trainedDays = 0;
+        int restDays = 0;
+        int streak = 0;
+        int longestStreak = 0;
+        BigDecimal yearVolume = BigDecimal.ZERO;
+        List<TrainingYearDayVO> days = new ArrayList<>(end.getDayOfYear());
+        for (LocalDate d = start; !d.isAfter(end); d = d.plusDays(1)) {
+            BackupStatsExtractor.DayTraining dt = daily.get(d);
+            TrainingYearDayVO item = new TrainingYearDayVO();
+            item.setDate(d.format(DATE_FMT));
+            item.setTrained(dt != null && dt.trained);
+            item.setRestDay(dt != null && dt.restDay);
+            days.add(item);
+
+            // 未来日期只铺格子、不进统计（否则出勤率和连续天数会被"还没到的日子"拉低）
+            if (d.isAfter(today)) continue;
+            if (item.isTrained()) {
+                trainedDays++;
+                streak++;
+                if (streak > longestStreak) longestStreak = streak;
+                if (dt != null && dt.volumeKg != null) yearVolume = yearVolume.add(dt.volumeKg);
+            } else {
+                streak = 0;
+            }
+            if (item.isRestDay()) restDays++;
+        }
+        vo.setDays(days);
+        vo.setTrainedDays(trainedDays);
+        vo.setRestDays(restDays);
+        vo.setLongestStreak(longestStreak);
+        vo.setTotalVolumeKg(yearVolume.setScale(2, RoundingMode.HALF_UP));
+        return vo;
+    }
+
+    /**
+     * 用户画像页 —— 模板信息（点「模板总数」卡片弹出）。
+     * 模板库元信息 + 每个模板被练过多少天 / 练出多少容量 / 最近使用日期。
+     */
+    @Override
+    @SuppressWarnings("unchecked")
+    public List<UserTemplateInfoVO> getUserTrainingTemplates(Long userId) {
+        SysUser u = userMapper.selectById(userId);
+        if (u == null) throw new BusinessException(ResultCode.NOT_FOUND, "用户不存在");
+
+        BackupRecord latest = findLatestBackupWithFile(userId);
+        if (latest == null) return Collections.emptyList();
+        String signature = backupJsonCache.signature(latest);
+        List<BackupStatsExtractor.TemplateUsage> usage = backupJsonCache.getDerived(
+                CACHE_NS_TEMPLATE_USAGE, signature, List.class, () -> computeTemplateUsage(latest));
+        if (usage == null) return Collections.emptyList();
+
+        List<UserTemplateInfoVO> out = new ArrayList<>(usage.size());
+        for (BackupStatsExtractor.TemplateUsage t : usage) {
+            UserTemplateInfoVO vo = new UserTemplateInfoVO();
+            vo.setId(t.id);
+            vo.setName(t.name);
+            vo.setColor(t.color);
+            vo.setActionCount(t.actionCount);
+            vo.setTargetSets(t.targetSets);
+            vo.setTrainedDays(t.trainedDays);
+            vo.setTotalVolumeKg(t.totalVolumeKg);
+            vo.setLastTrainedDate(t.lastTrainedDate == null ? "" : t.lastTrainedDate.format(DATE_FMT));
+            List<TemplateActionItemVO> acts = new ArrayList<>(t.actions.size());
+            for (BackupStatsExtractor.TemplateAction a : t.actions) {
+                TemplateActionItemVO ai = new TemplateActionItemVO();
+                ai.setOrder(a.order);
+                ai.setName(a.name);
+                ai.setSets(a.sets);
+                ai.setCategoryName(a.categoryName == null ? "" : a.categoryName);
+                acts.add(ai);
+            }
+            vo.setActions(acts);
+            out.add(vo);
+        }
+        return out;
+    }
+
+    /**
+     * 用户画像页 —— 动作信息（点「动作总数」卡片弹出）。
+     * 动作库里的动作全量返回（没用过的也在），叠加容量 / 组数 / 使用天数 / 最近使用。
+     */
+    @Override
+    @SuppressWarnings("unchecked")
+    public List<UserActionInfoVO> getUserTrainingActions(Long userId) {
+        SysUser u = userMapper.selectById(userId);
+        if (u == null) throw new BusinessException(ResultCode.NOT_FOUND, "用户不存在");
+
+        BackupRecord latest = findLatestBackupWithFile(userId);
+        if (latest == null) return Collections.emptyList();
+        String signature = backupJsonCache.signature(latest);
+        List<BackupStatsExtractor.ActionUsage> usage = backupJsonCache.getDerived(
+                CACHE_NS_ACTION_USAGE, signature, List.class, () -> computeActionUsage(latest));
+        if (usage == null) return Collections.emptyList();
+
+        List<UserActionInfoVO> out = new ArrayList<>(usage.size());
+        for (BackupStatsExtractor.ActionUsage a : usage) {
+            UserActionInfoVO vo = new UserActionInfoVO();
+            vo.setName(a.name);
+            vo.setCategoryName(a.categoryName == null ? "" : a.categoryName);
+            vo.setTotalVolumeKg(a.totalVolumeKg);
+            vo.setSetCount(a.setCount);
+            vo.setUsageDays(a.usageDays);
+            vo.setLastUsedDate(a.lastUsedDate == null ? "" : a.lastUsedDate.format(DATE_FMT));
+            out.add(vo);
+        }
+        return out;
+    }
+
+    /** 取最新备份解析出的逐日训练明细（整份按文件签名缓存，按月/按年只做内存切片） */
+    @SuppressWarnings("unchecked")
+    private Map<LocalDate, BackupStatsExtractor.DayTraining> loadDailyTraining(Long userId) {
+        BackupRecord latest = findLatestBackupWithFile(userId);
+        if (latest == null) return Collections.emptyMap();
+        String signature = backupJsonCache.signature(latest);
+        Map<LocalDate, BackupStatsExtractor.DayTraining> cached = backupJsonCache.getDerived(
+                CACHE_NS_DAILY_TRAINING, signature, Map.class, () -> computeDailyTraining(latest));
+        return cached == null ? Collections.emptyMap() : cached;
+    }
+
+    /** 解析日历请求的月份：缺参或 month 越界时退回当前月，避免前端传错直接 500 */
+    private YearMonth resolveCalendarMonth(Integer year, Integer month) {
+        if (year == null || month == null || month < 1 || month > 12) return YearMonth.now();
+        try {
+            return YearMonth.of(year, month);
+        } catch (Exception e) {
+            return YearMonth.now();
+        }
+    }
+
+    /** 最新一份「文件还在」的备份：备份记录可能指向已被清理的文件，逐个 stat 直到命中 */
+    private BackupRecord findLatestBackupWithFile(Long userId) {
+        List<BackupRecord> backups = backupRecordMapper.selectList(
+                new LambdaQueryWrapper<BackupRecord>()
+                        .eq(BackupRecord::getUserId, userId)
+                        .select(BackupRecord::getId, BackupRecord::getFilePath, BackupRecord::getCreateTime)
+                        .orderByDesc(BackupRecord::getCreateTime));
+        if (backups == null) return null;
+        for (BackupRecord b : backups) {
+            if (b != null && backupJsonCache.signature(b) != null) return b;
+        }
+        return null;
+    }
+
+    /** 读备份 JSON 并解析全部逐日训练明细（结果由 backupJsonCache 按文件签名缓存） */
+    private Map<LocalDate, BackupStatsExtractor.DayTraining> computeDailyTraining(BackupRecord record) {
+        try {
+            JsonNode root = backupJsonCache.load(record);
+            if (root == null) return Collections.emptyMap();
+            return BackupStatsExtractor.extractDailyTraining(root);
+        } catch (RuntimeException e) {
+            log.warn("load daily training from backup {} failed: {}", record.getId(), e.getMessage());
+            return Collections.emptyMap();
+        }
+    }
+
+    /** 读备份 JSON 并解析模板使用情况 */
+    private List<BackupStatsExtractor.TemplateUsage> computeTemplateUsage(BackupRecord record) {
+        try {
+            JsonNode root = backupJsonCache.load(record);
+            if (root == null) return Collections.emptyList();
+            return BackupStatsExtractor.extractTemplateUsage(root);
+        } catch (RuntimeException e) {
+            log.warn("load template usage from backup {} failed: {}", record.getId(), e.getMessage());
+            return Collections.emptyList();
+        }
+    }
+
+    /** 读备份 JSON 并解析动作使用情况 */
+    private List<BackupStatsExtractor.ActionUsage> computeActionUsage(BackupRecord record) {
+        try {
+            JsonNode root = backupJsonCache.load(record);
+            if (root == null) return Collections.emptyList();
+            return BackupStatsExtractor.extractActionUsage(root);
+        } catch (RuntimeException e) {
+            log.warn("load action usage from backup {} failed: {}", record.getId(), e.getMessage());
+            return Collections.emptyList();
+        }
     }
 
     /**
@@ -562,15 +864,19 @@ public class UserServiceImpl implements UserService {
         return BigDecimal.ZERO;
     }
 
+    /**
+     * 单 stage 容量口径需与 BackupStatsExtractor 保持一致：volumeLoad > total > weight*reps。
+     * total 已含小程序端单侧动作的 ×2 倍数，用 weight*reps 重算会让哑铃类动作少一半。
+     */
     private BigDecimal stageVol(JsonNode st) {
         if (st == null || st.isNull()) return BigDecimal.ZERO;
         BigDecimal vl = toBD(st.get("volumeLoad"));
         if (vl.compareTo(BigDecimal.ZERO) != 0) return vl;
+        BigDecimal t = toBD(st.get("total"));
+        if (t.compareTo(BigDecimal.ZERO) != 0) return t;
         BigDecimal w = toBD(st.get("weight"));
         BigDecimal r = toBD(st.get("reps"));
-        BigDecimal wr = w.multiply(r);
-        if (wr.compareTo(BigDecimal.ZERO) != 0) return wr;
-        return toBD(st.get("total"));
+        return w.multiply(r);
     }
 
     private BigDecimal toBD(JsonNode n) {

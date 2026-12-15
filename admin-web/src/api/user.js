@@ -14,6 +14,26 @@ export function getUserTrainingStats(id) {
   return cachedGet(`/admin/user/${id}/training-stats`, {}, 10000)
 }
 
+/** 用户画像页：训练日历（按月，逐日训练/休息/容量 + 月度汇总） */
+export function getUserTrainingCalendar(id, year, month) {
+  return cachedGet(`/admin/user/${id}/training-calendar`, { params: { year, month } }, 10000)
+}
+
+/** 用户画像页：年度训练日历（点「累计训练天数」卡片弹出） */
+export function getUserTrainingYearCalendar(id, year) {
+  return cachedGet(`/admin/user/${id}/training-calendar/year`, { params: { year } }, 15000)
+}
+
+/** 用户画像页：模板信息（点「模板总数」卡片弹出） */
+export function getUserTrainingTemplates(id) {
+  return cachedGet(`/admin/user/${id}/training-templates`, {}, 15000)
+}
+
+/** 用户画像页：动作信息（点「动作总数」卡片弹出） */
+export function getUserTrainingActions(id) {
+  return cachedGet(`/admin/user/${id}/training-actions`, {}, 15000)
+}
+
 /** 用户画像页：分页查该用户分享的模板（不区分审核状态） */
 export function getUserShareTemplates(id, params) {
   return cachedGet(`/admin/user/${id}/share-templates`, { params }, 3000)
