@@ -494,19 +494,23 @@ public class BackupServiceImpl implements BackupService {
                     JsonNode arr = entry.getValue();
                     // 跳过空数组动作：用户从当天训练计划移除后残留 [] 的旧数据不应展示
                     if (arr == null || !arr.isArray() || arr.size() == 0) continue;
-                    // 跳过全占位动作：所有组都是 isPlaceholder/空数据（有槽位但当天未记录），
-                    // 例如 input 为空且 total=0 且 stages 为空的占位组
-                    boolean hasRealData = false;
+
+                    // 先筛出「真实记录组」：占位组（isPlaceholder / input 为空且 total=0 且
+                    // stages 为空）只是模板预留的槽位，当天并没有练，不能计入组数。
+                    // 小程序端 ActionCard 用 getFilledEntryCount 显示组数（已排除占位），
+                    // 后台若不排除，就会把「设定 3 组、实练 2 组」显示成 3 组。
+                    List<JsonNode> realEntries = new ArrayList<>();
                     for (JsonNode entryItem : arr) {
                         if (entryItem == null || entryItem.isNull()) continue;
-                        if (isRealEntryData(entryItem)) { hasRealData = true; break; }
+                        if (!isRealEntryData(entryItem)) continue;
+                        realEntries.add(entryItem);
                     }
-                    if (!hasRealData) continue;
+                    // 全占位动作：所有组都是空槽位（动作在计划里但当天一组都没记录），整条不展示
+                    if (realEntries.isEmpty()) continue;
                     actionNames.add(actionName);
 
                     List<BackupDayActionEntryVO> entryList = new ArrayList<>();
-                    for (JsonNode entryItem : arr) {
-                        if (entryItem == null || entryItem.isNull()) continue;
+                    for (JsonNode entryItem : realEntries) {
                         dayVol = dayVol.add(sumEntryVolume(entryItem));
 
                         BackupDayActionEntryVO entryVO = new BackupDayActionEntryVO();
@@ -700,16 +704,23 @@ public class BackupServiceImpl implements BackupService {
         return java.math.BigDecimal.ZERO;
     }
 
-    /** 单个 stage 的容量：volumeLoad 优先 > weight*reps > total */
+    /**
+     * 单个 stage 的容量：volumeLoad 优先 > total > weight*reps。
+     *
+     * <p>total 必须排在 weight*reps 之前：小程序端 createStage() 生成 total 时，
+     * 单侧动作会乘 2（{@code reps × weight × (isUnilateral ? 2 : 1)}），自重/辅助组还会
+     * 退化成「次数」或取负值。若后台用 weight*reps 重算，单侧（哑铃类）动作的容量会
+     * 直接少一半，并且丢掉自重组按次数的口径。</p>
+     */
     private java.math.BigDecimal sumStageVolume(JsonNode stage) {
         if (stage == null || stage.isNull()) return java.math.BigDecimal.ZERO;
         java.math.BigDecimal vl = toBigDecimal(stage.get("volumeLoad"));
         if (vl.compareTo(java.math.BigDecimal.ZERO) != 0) return vl;
+        java.math.BigDecimal total = toBigDecimal(stage.get("total"));
+        if (total.compareTo(java.math.BigDecimal.ZERO) != 0) return total;
         java.math.BigDecimal w = toBigDecimal(stage.get("weight"));
         java.math.BigDecimal r = toBigDecimal(stage.get("reps"));
-        java.math.BigDecimal wr = w.multiply(r);
-        if (wr.compareTo(java.math.BigDecimal.ZERO) != 0) return wr;
-        return toBigDecimal(stage.get("total"));
+        return w.multiply(r);
     }
 
     /** "10×50" / "10*50" / "10 x 50" → 500；解析失败 → 0 */

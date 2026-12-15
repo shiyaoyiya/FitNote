@@ -110,6 +110,31 @@ class BackupStatsExtractorTest {
     }
 
     @Test
+    void unilateralAction_totalWinsOverWeightReps() throws Exception {
+        // 单侧/哑铃动作：小程序端 createStage 存的是 reps × weight × 2 = 832.5，
+        // 后台若用 weight×reps 重算会只得到 416.25（少一半）
+        String json = "{\"data\":{\"fitness_daydata\":{\n" +
+                "  \"2026-05-09\":{\"entries\":{\n" +
+                "    \"单臂绳索下拉\":[{\"input\":\"9×46.25\",\"total\":832.5,\"stages\":[{\"reps\":9,\"weight\":46.25,\"total\":832.5}]}]\n" +
+                "  }}\n" +
+                "}}}";
+        BackupStatsExtractResult r = BackupStatsExtractor.extract(om.readTree(json));
+        assertEquals(new BigDecimal("832.50"), r.getTotalVolumeKg());
+    }
+
+    @Test
+    void bodyweightEntry_totalIsReps() throws Exception {
+        // 自重组 weight=0，total 退化为次数；不应被 weight*reps=0 覆盖成 0
+        String json = "{\"data\":{\"fitness_daydata\":{\n" +
+                "  \"2026-05-10\":{\"entries\":{\n" +
+                "    \"悬垂举腿\":[{\"total\":12,\"bwMode\":\"bodyweight\",\"stages\":[{\"reps\":12,\"weight\":0,\"total\":12}]}]\n" +
+                "  }}\n" +
+                "}}}";
+        BackupStatsExtractResult r = BackupStatsExtractor.extract(om.readTree(json));
+        assertEquals(new BigDecimal("12.00"), r.getTotalVolumeKg());
+    }
+
+    @Test
     void nullDayValue_skippedSilently() throws Exception {
         String json = "{\"data\":{\"fitness_daydata\":{\n" +
                 "  \"2026-01-01\": null,\n" +
