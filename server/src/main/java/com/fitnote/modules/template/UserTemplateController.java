@@ -6,6 +6,7 @@ import com.fitnote.common.Result;
 import com.fitnote.common.ResultCode;
 import com.fitnote.modules.template.dto.ShareTemplateDTO;
 import com.fitnote.modules.template.dto.SquarePageQuery;
+import com.fitnote.modules.template.dto.UpdateShareTemplateDTO;
 import com.fitnote.modules.template.service.UserTemplateService;
 import com.fitnote.modules.template.vo.MyTemplateVO;
 import com.fitnote.security.DualUserPrincipal;
@@ -25,6 +26,21 @@ public class UserTemplateController {
     @PostMapping("/share")
     public Result<Long> share(@Valid @RequestBody ShareTemplateDTO dto) {
         return Result.ok(userTemplateService.share(dto, currentUser().getId()));
+    }
+
+    @PutMapping("/share/{id}")
+    public Result<?> update(
+            @PathVariable Long id,
+            @Valid @RequestBody UpdateShareTemplateDTO dto
+    ) {
+        userTemplateService.update(id, dto, currentUser().getId());
+        return Result.ok();
+    }
+
+    @PutMapping("/share/{id}/offline")
+    public Result<?> takeOffline(@PathVariable Long id) {
+        userTemplateService.takeOffline(id, currentUser().getId());
+        return Result.ok();
     }
 
     @PutMapping("/share/{id}/resubmit")
