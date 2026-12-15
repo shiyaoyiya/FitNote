@@ -22,6 +22,9 @@ server/target/
 # 运行时数据
 data/backups/
 server/data/*.log
+server/data/backups/
+server/data/avatars/
+server/data/preview-*.json
 
 # 生产环境配置不入库（数据库密码等经环境变量注入）
 server/src/main/resources/application-prod.yml
@@ -32,6 +35,3 @@ server/src/main/resources/application-prod.yml
 
 # python
 *.pyc
-
-# 头像文件随项目保存（避免换环境后 DB 指向的文件丢失导致头像 404）
-server/data/backups/
