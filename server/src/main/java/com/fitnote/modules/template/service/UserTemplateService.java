@@ -5,6 +5,7 @@ import com.fitnote.modules.template.dto.ShareTemplateDTO;
 import com.fitnote.modules.template.dto.SquarePageQuery;
 import com.fitnote.modules.template.dto.UpdateShareTemplateDTO;
 import com.fitnote.modules.template.vo.MyTemplateVO;
+import com.fitnote.modules.template.vo.SquareTemplateVO;
 
 public interface UserTemplateService {
     Long share(ShareTemplateDTO dto, Long userId);
@@ -20,4 +21,6 @@ public interface UserTemplateService {
     void uncollect(Long id, Long userId);
 
     PageVO<MyTemplateVO> mine(Long userId, SquarePageQuery query);
+
+    PageVO<SquareTemplateVO> collections(Long userId, SquarePageQuery query);
 }

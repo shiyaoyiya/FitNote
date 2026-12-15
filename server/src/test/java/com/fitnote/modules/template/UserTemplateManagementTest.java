@@ -6,19 +6,24 @@ import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.fitnote.common.BusinessException;
 import com.fitnote.entity.SharedTemplate;
 import com.fitnote.entity.TemplateTagRel;
+import com.fitnote.entity.UserTemplateCollect;
+import com.fitnote.common.PageVO;
 import com.fitnote.mapper.SharedTemplateMapper;
 import com.fitnote.mapper.TemplateTagRelMapper;
 import com.fitnote.mapper.UserTemplateCollectMapper;
 import com.fitnote.modules.template.dto.UpdateShareTemplateDTO;
+import com.fitnote.modules.template.dto.SquarePageQuery;
 import com.fitnote.modules.template.service.TemplateCountService;
 import com.fitnote.modules.template.service.TemplateLoadHelper;
 import com.fitnote.modules.template.service.UserTemplateServiceImpl;
+import com.fitnote.modules.template.vo.SquareTemplateVO;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -37,6 +42,7 @@ class UserTemplateManagementTest {
     static void initializeTableMetadata() {
         before(SharedTemplate.class, "management-shared-template");
         before(TemplateTagRel.class, "management-template-tag-rel");
+        before(UserTemplateCollect.class, "management-user-template-collect");
     }
 
     private static void before(Class<?> type, String namespace) {
@@ -152,6 +158,43 @@ class UserTemplateManagementTest {
         assertTrue(sql.contains("reject_reason="));
         assertTrue(wrapper.getValue().getParamNameValuePairs().values().contains(0));
         assertFalse(wrapper.getValue().getSqlSet().contains("WHERE"));
+    }
+
+    @Test
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    void collectionsAreAnAuthoritativePaginatedQueryForTheCurrentUser() {
+        SharedTemplateMapper mapper = mock(SharedTemplateMapper.class);
+        UserTemplateCollectMapper collectMapper = mock(UserTemplateCollectMapper.class);
+        TemplateLoadHelper loadHelper = mock(TemplateLoadHelper.class);
+        SharedTemplate live = ownedShare(45L, 7L, 1);
+        live.setName("收藏模板");
+        UserTemplateCollect collect = new UserTemplateCollect();
+        collect.setId(1L);
+        collect.setUserId(7L);
+        collect.setTemplateId(45L);
+        when(collectMapper.selectPage(any(), any())).thenAnswer(invocation -> {
+            var page = invocation.getArgument(0, com.baomidou.mybatisplus.extension.plugins.pagination.Page.class);
+            page.setTotal(23);
+            page.setRecords(List.of(collect));
+            return page;
+        });
+        when(mapper.selectBatchIds(any())).thenReturn(List.of(live));
+        when(loadHelper.loadTags(any())).thenReturn(Map.of());
+        when(loadHelper.loadUserNames(any())).thenReturn(Map.of(7L, "alice"));
+        UserTemplateServiceImpl service = new UserTemplateServiceImpl(
+                mapper, mock(TemplateTagRelMapper.class), collectMapper, loadHelper,
+                mock(TemplateCountService.class)
+        );
+        SquarePageQuery query = new SquarePageQuery();
+        query.setPage(2);
+        query.setSize(100);
+
+        PageVO<SquareTemplateVO> result = service.collections(7L, query);
+
+        assertEquals(23L, result.getTotal());
+        assertEquals(1, result.getRecords().size());
+        verify(collectMapper).selectPage(any(), any());
+        verify(loadHelper).fillSquareBase(any(), org.mockito.ArgumentMatchers.eq(live), any(), org.mockito.ArgumentMatchers.eq("alice"));
     }
 
     private UserTemplateServiceImpl service(

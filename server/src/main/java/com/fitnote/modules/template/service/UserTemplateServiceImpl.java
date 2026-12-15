@@ -17,6 +17,7 @@ import com.fitnote.modules.template.dto.SquarePageQuery;
 import com.fitnote.modules.template.dto.UpdateShareTemplateDTO;
 import com.fitnote.modules.template.vo.MyTemplateVO;
 import com.fitnote.modules.template.vo.TagVO;
+import com.fitnote.modules.template.vo.SquareTemplateVO;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -200,6 +201,43 @@ public class UserTemplateServiceImpl implements UserTemplateService {
                     return vo;
                 })
                 .collect(Collectors.toList());
+        return new PageVO<>(result.getTotal(), vos);
+    }
+
+    @Override
+    public PageVO<SquareTemplateVO> collections(Long userId, SquarePageQuery query) {
+        int page = query.getPage() == null || query.getPage() < 1 ? 1 : query.getPage();
+        int size = query.getSize() == null || query.getSize() < 1 ? 10 : Math.min(query.getSize(), 100);
+        LambdaQueryWrapper<UserTemplateCollect> wrapper = new LambdaQueryWrapper<>();
+        wrapper.eq(UserTemplateCollect::getUserId, userId);
+        // Offline or deleted templates are not actionable favorites for the square.
+        wrapper.inSql(UserTemplateCollect::getTemplateId,
+                "SELECT id FROM shared_template WHERE status = 1 AND deleted = 0");
+        wrapper.orderByDesc(UserTemplateCollect::getCreateTime)
+                .orderByDesc(UserTemplateCollect::getId);
+        Page<UserTemplateCollect> result = userTemplateCollectMapper.selectPage(new Page<>(page, size), wrapper);
+        if (result.getRecords().isEmpty()) {
+            return new PageVO<>(result.getTotal(), Collections.emptyList());
+        }
+        List<Long> ids = result.getRecords().stream()
+                .map(UserTemplateCollect::getTemplateId)
+                .collect(Collectors.toList());
+        Map<Long, SharedTemplate> templates = sharedTemplateMapper.selectBatchIds(ids).stream()
+                .collect(Collectors.toMap(SharedTemplate::getId, t -> t));
+        Map<Long, List<TagVO>> tagMap = loadHelper.loadTags(ids);
+        Map<Long, String> names = loadHelper.loadUserNames(templates.values().stream()
+                .map(SharedTemplate::getUserId)
+                .filter(java.util.Objects::nonNull)
+                .collect(Collectors.toSet()));
+        List<SquareTemplateVO> vos = ids.stream().map(templates::get)
+                .filter(java.util.Objects::nonNull)
+                .map(t -> {
+                    SquareTemplateVO vo = new SquareTemplateVO();
+                    loadHelper.fillSquareBase(vo, t,
+                            tagMap.getOrDefault(t.getId(), Collections.emptyList()),
+                            t.getUserId() == null ? null : names.get(t.getUserId()));
+                    return vo;
+                }).collect(Collectors.toList());
         return new PageVO<>(result.getTotal(), vos);
     }
 }
