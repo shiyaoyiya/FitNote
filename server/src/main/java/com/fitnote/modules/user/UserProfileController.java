@@ -38,7 +38,7 @@ import java.util.UUID;
  * 所有操作仅能查看 / 修改当前登录用户自己的资料。
  *
  * 账号体系说明：
- *  - 用户名（username）就是登录账号，也是唯一的展示名称，昵称字段已下线；
+ *  - 用户名（username）是登录账号；昵称（nickname）仅用于展示，可由本人在个人资料中修改；
  *  - 邮箱是敏感操作（改用户名 / 改密码）的身份凭证，未绑定前不允许改这两项。
  */
 @RestController
@@ -71,7 +71,7 @@ public class UserProfileController {
     }
 
     /**
-     * 修改当前登录用户的个人资料（头像 / 手机号 / 性别 / 生日）
+     * 修改当前登录用户的个人资料（展示昵称 / 头像 / 手机号 / 性别 / 生日）
      * 仅非空字段会被更新；用户名、邮箱、密码分别由独立接口处理。
      */
     @PutMapping("/profile")
@@ -84,6 +84,17 @@ public class UserProfileController {
         }
 
         boolean changed = false;
+        if (dto.getNickname() != null) {
+            String nickname = dto.getNickname().trim();
+            if (nickname.isEmpty() || nickname.length() > 30) {
+                throw new BusinessException(ResultCode.BAD_REQUEST, "昵称需为 1-30 个字符");
+            }
+            if (nickname.chars().anyMatch(Character::isISOControl)) {
+                throw new BusinessException(ResultCode.BAD_REQUEST, "昵称包含不支持的控制字符");
+            }
+            u.setNickname(nickname);
+            changed = true;
+        }
         if (dto.getAvatarUrl() != null) {
             String a = dto.getAvatarUrl().trim();
             // 仅允许相对 /avatars/** 路径，杜绝 SSRF / 越权外链
@@ -291,6 +302,7 @@ public class UserProfileController {
         UserProfileVO vo = new UserProfileVO();
         vo.setId(u.getId());
         vo.setUsername(u.getUsername());
+        vo.setNickname(u.getNickname() == null ? "" : u.getNickname());
         vo.setAvatarUrl(u.getAvatarUrl());
         vo.setEmailMasked(EmailUtils.mask(u.getEmail()));
         vo.setEmailBound(!EmailUtils.isBlank(u.getEmail()));
