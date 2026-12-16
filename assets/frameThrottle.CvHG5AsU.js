@@ -1,0 +1,1 @@
+const n="function"==typeof requestAnimationFrame?requestAnimationFrame:n=>setTimeout(n,16),e="function"==typeof cancelAnimationFrame?cancelAnimationFrame:n=>clearTimeout(n);function t(t){let o=0,c=null;const i=()=>{o=0;const n=c;c=null,n&&t(n)};return{push(e){c=e,o||(o=n(i))},flush(n){o&&(e(o),o=0),c=null,void 0!==n&&t(n)},cancel(){o&&(e(o),o=0),c=null}}}export{t as c};
