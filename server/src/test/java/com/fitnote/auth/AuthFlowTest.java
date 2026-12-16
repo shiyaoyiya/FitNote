@@ -53,15 +53,19 @@ class AuthFlowTest {
     }
 
     @Test @Order(3)
-    void login_auditor_success_menusLimited() throws Exception {
+    void login_auditor_success_keepsConfiguredPermissions() throws Exception {
         String body = "{\"username\":\"auditor\",\"password\":\"auditor123\"}";
         mvc.perform(post("/api/auth/admin/login")
                 .contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.admin.role").value("AUDITOR"))
-                // AUDITOR 5 菜单节点（41/411/6/61/611）
-                .andExpect(jsonPath("$.data.menus.length()").value(5));
+                .andExpect(jsonPath("$.data.menus").isArray())
+                // 可配置菜单的数量会随运营授权变化，应验证权限边界本身。
+                .andExpect(jsonPath("$.data.menus[?(@.perms == 'template:audit')]").isNotEmpty())
+                .andExpect(jsonPath("$.data.menus[?(@.perms == 'feedback:list')]").isNotEmpty())
+                .andExpect(jsonPath("$.data.menus[?(@.perms == 'feedback:handle')]").isNotEmpty())
+                .andExpect(jsonPath("$.data.menus[?(@.perms == 'backup:list')]").isEmpty());
     }
 
     @Test @Order(4)

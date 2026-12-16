@@ -6,7 +6,9 @@ import com.fitnote.modules.backup.dto.BackupQueryDTO;
 import com.fitnote.modules.backup.vo.BackupListVO;
 import com.fitnote.modules.backup.vo.BackupPreviewVO;
 import com.fitnote.modules.backup.vo.BackupTemplateVO;
+import com.fitnote.modules.notification.NotificationService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.Resource;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -16,9 +18,11 @@ import java.util.List;
 @RestController
 @RequestMapping("/api/admin/backup")
 @RequiredArgsConstructor
+@Slf4j
 public class BackupController {
 
     private final BackupService backupService;
+    private final NotificationService notificationService;
 
     @GetMapping("/list")
     public Result<PageVO<BackupListVO>> list(@ModelAttribute BackupQueryDTO query) {
@@ -33,7 +37,21 @@ public class BackupController {
     /** 管理端下载指定备份（不校验所属用户，ADMIN 可以下载任意用户备份） */
     @GetMapping("/{id}/download")
     public ResponseEntity<Resource> download(@PathVariable Long id) {
-        return backupService.downloadBackupAsResponse(id);
+        ResponseEntity<Resource> response = backupService.downloadBackupAsResponse(id);
+        try {
+            BackupListVO backup = backupService.detail(id);
+            if (backup != null && backup.getUserId() != null) {
+                notificationService.notifyBackupDownloaded(
+                        backup.getUserId(),
+                        backup.getId() == null ? id : backup.getId(),
+                        backup.getFileName()
+                );
+            }
+        } catch (Exception e) {
+            // 下载已经成功，通知落库失败不能反过来让客户端误以为文件不可下载。
+            log.warn("backup download notification failed, backupId={}: {}", id, e.getMessage());
+        }
+        return response;
     }
 
     /** 获取备份完整预览数据（概览、模板、训练数据、动作、纪念日） */

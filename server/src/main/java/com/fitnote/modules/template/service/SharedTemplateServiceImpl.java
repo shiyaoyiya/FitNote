@@ -45,7 +45,17 @@ public class SharedTemplateServiceImpl implements SharedTemplateService {
         wrapper.select(SharedTemplate.class, t -> !"template_data".equals(t.getColumn()));
         wrapper.eq(SharedTemplate::getStatus, 1);
         if (StringUtils.hasText(query.getKeyword())) {
-            wrapper.like(SharedTemplate::getName, query.getKeyword().trim());
+            String keyword = query.getKeyword().trim();
+            String pattern = "%" + escapeLike(keyword) + "%";
+            wrapper.and(w -> w
+                    .like(SharedTemplate::getName, keyword)
+                    .or().apply("JSON_SEARCH(template_data, 'one', {0}, NULL, '$.actions[*]') IS NOT NULL", pattern)
+                    .or().apply("JSON_SEARCH(template_data, 'one', {0}, NULL, '$.actionOrder[*]') IS NOT NULL", pattern)
+                    .or().apply(
+                            "EXISTS (SELECT 1 FROM template_tag_rel ttr INNER JOIN template_tag tt ON tt.id = ttr.tag_id "
+                                    + "WHERE ttr.template_id = shared_template.id AND tt.name LIKE {0})",
+                            pattern
+                    ));
         }
         if (query.getTagId() != null) {
             // tagId 为 Long，无注入风险
@@ -88,6 +98,16 @@ public class SharedTemplateServiceImpl implements SharedTemplateService {
                 })
                 .collect(Collectors.toList());
         return new PageVO<>(result.getTotal(), vos);
+    }
+
+    /**
+     * Keeps the compatibility list query read-only. MySQL treats backslash as the JSON_SEARCH
+     * escape character, so user supplied LIKE wildcards must be escaped in the bound value.
+     */
+    private String escapeLike(String value) {
+        return value.replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_");
     }
 
     @Override

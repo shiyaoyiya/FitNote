@@ -26,10 +26,17 @@ public class UserNotificationController {
     public Result<PageVO<NotificationVO>> list(
             @RequestParam(defaultValue = "1") Integer page,
             @RequestParam(defaultValue = "20") Integer size,
-            @RequestParam(required = false) String isRead
+            @RequestParam(required = false) String isRead,
+            @RequestParam(defaultValue = "false") boolean includeAnnouncements
     ) {
         Long userId = SecurityUtils.getUserIdOrThrow();
-        return Result.ok(notificationService.myNotifications(userId, page, size, parseIsRead(isRead)));
+        return Result.ok(notificationService.myNotifications(
+                userId,
+                page,
+                size,
+                parseIsRead(isRead),
+                includeAnnouncements
+        ));
     }
 
     /**
@@ -57,9 +64,11 @@ public class UserNotificationController {
 
     /** 全部标记已读 */
     @PutMapping("/read-all")
-    public Result<?> markAllRead() {
+    public Result<?> markAllRead(
+            @RequestParam(defaultValue = "false") boolean includeAnnouncements
+    ) {
         Long userId = SecurityUtils.getUserIdOrThrow();
-        notificationService.markAllRead(userId);
+        notificationService.markAllRead(userId, includeAnnouncements);
         return Result.ok();
     }
 

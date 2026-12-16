@@ -41,9 +41,39 @@ public interface NotificationService {
     void notifyAnnouncement(Long announcementId, String title, String content);
 
     /**
+     * 反馈进入已解决或已拒绝并形成处理结果时，通知反馈提交人。
+     * relatedId 始终是 feedback_issue.id，供客户端直接打开对应反馈。
+     */
+    void notifyFeedbackHandled(
+            Long userId,
+            Long feedbackId,
+            String feedbackTitle,
+            int status,
+            String reply
+    );
+
+    /**
+     * 管理端实际下载用户云端备份时，通知备份所有者。
+     * relatedId 是 backup_record.id；记录随后被删除时由客户端安全降级到列表。
+     */
+    void notifyBackupDownloaded(Long userId, Long backupId, String fileName);
+
+    /**
      * 查询当前登录用户的通知列表（按 createTime DESC）。
      */
     PageVO<NotificationVO> myNotifications(Long userId, Integer page, Integer size, Integer isRead);
+
+    /**
+     * 兼容新增：includeAnnouncements=true 时把系统公告也纳入收件箱分页。
+     * 旧客户端不传该参数，继续只看到非公告通知。
+     */
+    PageVO<NotificationVO> myNotifications(
+            Long userId,
+            Integer page,
+            Integer size,
+            Integer isRead,
+            boolean includeAnnouncements
+    );
 
     /**
      * 标记单条通知为已读。
@@ -54,6 +84,11 @@ public interface NotificationService {
      * 全部标记已读。
      */
     void markAllRead(Long userId);
+
+    /**
+     * 兼容新增：收件箱包含公告时，一次请求同时清除公告与非公告未读。
+     */
+    void markAllRead(Long userId, boolean includeAnnouncements);
 
     /**
      * 按通知类型批量标记已读（如用户打开「系统公告」页后把 type=4 的公告通知全部置为已读）。
