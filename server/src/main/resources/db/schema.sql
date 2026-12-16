@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS backup_record (
   total_days INT DEFAULT 0,
   total_templates INT DEFAULT 0,
   total_actions INT DEFAULT 0,
+  total_volume_kg DECIMAL(14,2) NULL COMMENT '训练总容量 kg',
   remark VARCHAR(255),
   deleted TINYINT(1) NOT NULL DEFAULT 0,
   create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
